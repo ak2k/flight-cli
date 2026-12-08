@@ -142,12 +142,16 @@
           };
         });
 
-      # The packaged env loads its compiled extensions (curl_cffi needs
-      # libstdc++ on Linux) and the CLI imports. Offline: no search runs.
+      # Both packaged envs load their compiled extensions (curl_cffi needs
+      # libstdc++ on Linux), the CLI imports, and the browser env's bundled
+      # node driver starts. Offline: no search runs.
       checks = forAllSystems (system: {
         imports = (pkgsFor system).runCommand "flight-cli-imports" { } ''
           ${venvFor system}/bin/python -I -c 'import curl_cffi, flight_cli.cli'
           ${self.packages.${system}.default}/bin/flight --help > /dev/null
+          ${browserVenvFor system}/bin/python -I -c 'import curl_cffi, patchright.sync_api, flight_cli._gf_browser'
+          ${browserVenvFor system}/bin/python -I -m patchright --version > /dev/null
+          ${self.packages.${system}.browser}/bin/flight --help > /dev/null
           touch $out
         '';
       });
