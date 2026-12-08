@@ -52,7 +52,13 @@ from typing import TYPE_CHECKING, Any, NamedTuple, TextIO
 
 from rich.console import Console
 
-from ._gf_common import PageFetch, cache_dir
+from ._gf_common import (
+    CONSENT_COOKIE_DOMAIN,
+    CONSENT_COOKIE_NAME,
+    CONSENT_COOKIE_VALUE,
+    PageFetch,
+    cache_dir,
+)
 from ._gf_errors import BROWSER_DEFAULT_REMEDY, GfBrowserUnavailableError
 
 if TYPE_CHECKING:
@@ -715,6 +721,7 @@ class GfBrowserSession:
                 no_viewport=True,
                 **_launch_target(),
             )
+            _seed_consent_cookie(self._context)
             self._page = self._context.new_page()
             if self._headed:
                 _send_the_headless_token(self._context, self._page)
@@ -791,6 +798,36 @@ def _swallow(what: str, shutdown: Callable[[], object]) -> KeyboardInterrupt | N
         log.debug("could not close the gflight browser %s: %s", what, e)
         return e if isinstance(e, KeyboardInterrupt) else None
     return None
+
+
+def _seed_consent_cookie(context: Any) -> None:
+    """Add the consent cookie to the profile unless it already holds a SOCS for
+    Google, such as a choice made by hand in a `--gf-headed` window, which the
+    persistent profile keeps.
+
+    Best-effort, like rung 1's: a context that cannot read or add cookies fails
+    its navigation next and is refused there, and a consent wall still surfaces
+    as `GfConsentError`."""
+    try:
+        held = any(
+            c.get("name") == CONSENT_COOKIE_NAME
+            for c in context.cookies("https://www.google.com")  # pyright: ignore[reportAny]
+        )
+        if not held:
+            context.add_cookies(
+                [
+                    {
+                        "name": CONSENT_COOKIE_NAME,
+                        "value": CONSENT_COOKIE_VALUE,
+                        "domain": CONSENT_COOKIE_DOMAIN,
+                        "path": "/",
+                        "secure": True,
+                        "sameSite": "Lax",
+                    }
+                ]
+            )
+    except Exception as e:  # noqa: BLE001 — seeding is best-effort, never fatal
+        log.debug("could not seed the gflight consent cookie: %s", e)
 
 
 def _send_the_headless_token(context: Any, page: Any) -> None:

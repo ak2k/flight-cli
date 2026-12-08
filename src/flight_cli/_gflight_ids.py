@@ -91,7 +91,16 @@ from fli.search.flights import SearchFlights  # pyright: ignore[reportMissingTyp
 # the session without a browser anywhere in the process.
 from . import _gf_browser
 from ._envelope import narrow
-from ._gf_common import TRANSPORT_BROWSER, TRANSPORT_HTTP, GfTransportMode, PageFetch, cache_dir
+from ._gf_common import (
+    CONSENT_COOKIE_DOMAIN,
+    CONSENT_COOKIE_NAME,
+    CONSENT_COOKIE_VALUE,
+    TRANSPORT_BROWSER,
+    TRANSPORT_HTTP,
+    GfTransportMode,
+    PageFetch,
+    cache_dir,
+)
 from ._gf_errors import (
     BROWSER_DEFAULT_REMEDY,
     GfBackendError,
@@ -1411,10 +1420,14 @@ def _seed_cookies_once(client: Any) -> None:
     """Load saved Google cookies onto the shared session, once per process,
     before the first request — so a fresh CLI invocation starts warm instead of
     cold. Best-effort: missing/corrupt cache or a cookie-set failure leaves the
-    session as-is (the retry then warms it)."""
+    session as-is (the retry then warms it).
+
+    The consent cookie is seeded first and whatever the cache holds, since a
+    first-ever run is exactly the one with no cache."""
     if getattr(_seed_latch, "done", False):
         return
     _seed_latch.done = True
+    _seed_consent_cookie(client)
     try:
         payload: dict[str, Any] = json.loads(_cookie_path().read_text())
         saved_at = float(payload["saved_at"])
@@ -1448,6 +1461,33 @@ def _seed_cookies_once(client: Any) -> None:
             )
     except Exception as e:  # noqa: BLE001 — seeding is best-effort (corrupt/odd cache, never fatal)
         log.debug("could not seed gflight cookies: %s", e)
+
+
+# Domains whose SOCS reaches www.google.com, where every rung-1 request goes. A
+# SOCS scoped to another subdomain, such as the consent host itself, is never
+# sent there and so does not count as held.
+_CONSENT_HOSTS = frozenset({_GOOGLE_DOMAIN, f"www.{_GOOGLE_DOMAIN}"})
+
+
+def _seed_consent_cookie(client: Any) -> None:
+    """Put the consent cookie on the session unless it already holds a SOCS
+    for Google. Best-effort: a failure leaves the session as it was, and a
+    consent wall then still surfaces as `GfConsentError`."""
+    try:
+        cookies = _cookie_jar(client)
+        held = any(
+            c.name == CONSENT_COOKIE_NAME and c.domain.lstrip(".").lower() in _CONSENT_HOSTS
+            for c in cookies.jar  # pyright: ignore[reportAny]
+        )
+        if not held:
+            cookies.set(
+                CONSENT_COOKIE_NAME,
+                CONSENT_COOKIE_VALUE,
+                domain=CONSENT_COOKIE_DOMAIN,
+                path="/",
+            )
+    except Exception as e:  # noqa: BLE001 — seeding is best-effort, never fatal
+        log.debug("could not seed the gflight consent cookie: %s", e)
 
 
 def _cookie_jar(client: Any) -> Any:

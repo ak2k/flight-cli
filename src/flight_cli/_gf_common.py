@@ -50,6 +50,15 @@ TRANSPORT_BROWSER: GfTransportMode = "browser"
 # alias's value — on the alias object itself it returns `()`.
 VALID_TRANSPORT_MODES: tuple[GfTransportMode, ...] = get_args(GfTransportMode.__value__)
 
+# EU/EEA egress is redirected to the consent interstitial unless the request
+# carries a recorded consent choice. Google reads that choice from SOCS; the
+# older `CONSENT=YES+...` cookie no longer lets the page through (measured
+# 2026-12-08 from a German egress). The value names no session, so both rungs
+# seed the same one, and leave alone a SOCS the jar or profile already holds.
+CONSENT_COOKIE_NAME = "SOCS"
+CONSENT_COOKIE_VALUE = "CAESHAgBEhJnd3NfMjAyMzA4MTAtMF9SQzIaAmVuIAEaBgiAo_CmBg"
+CONSENT_COOKIE_DOMAIN = ".google.com"
+
 
 class PageFetch(NamedTuple):
     """One fetch of the search page, whichever rung made it — and the whole of

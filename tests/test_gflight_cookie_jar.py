@@ -23,10 +23,15 @@ from typing import TYPE_CHECKING, Any, cast, override
 
 import pytest
 
+import flight_cli._gf_common as gfc
 import flight_cli._gflight_ids as gfid
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+_SAVED_NID = {"name": "NID", "value": "v", "domain": ".google.com"}
+_CONSENT_SET = (gfc.CONSENT_COOKIE_NAME, gfc.CONSENT_COOKIE_VALUE, ".google.com", "/")
 
 
 class _JarCookie:
@@ -45,6 +50,12 @@ class _FakeCookies:
     def set(self, name: str, value: str, domain: str = "/", path: str = "/") -> None:
         self.set_calls.append((name, value, domain, path))
         self.jar.append(_JarCookie(name, value, domain, path))
+
+    @property
+    def saved_sets(self) -> list[tuple[str, str, str, str]]:
+        """The sets that came from the saved cache: every one but the consent
+        cookie, which is seeded whatever the cache holds."""
+        return [call for call in self.set_calls if call[0] != gfc.CONSENT_COOKIE_NAME]
 
 
 class _FakeSession:
@@ -131,7 +142,7 @@ def test_persist_then_seed_round_trips_only_nid(
     # A brand-new (cold) process reloads and seeds the NID onto its fresh session.
     fresh = _FakeClient([])
     gfid._seed_cookies_once(fresh)
-    assert fresh._session().cookies.set_calls == [("NID", "532=abc", ".google.com", "/")]
+    assert fresh._session().cookies.saved_sets == [("NID", "532=abc", ".google.com", "/")]
 
 
 @pytest.mark.parametrize(
@@ -178,7 +189,7 @@ def test_seed_with_no_saved_file_is_a_noop(monkeypatch: pytest.MonkeyPatch, tmp_
     _reset(monkeypatch, tmp_path)
     fresh = _FakeClient([])
     gfid._seed_cookies_once(fresh)  # first-ever run, no file → no error
-    assert fresh._session().cookies.set_calls == []
+    assert fresh._session().cookies.saved_sets == []
 
 
 def test_seed_ignores_stale_cache_past_ttl(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -190,7 +201,7 @@ def test_seed_ignores_stale_cache_past_ttl(monkeypatch: pytest.MonkeyPatch, tmp_
     )
     fresh = _FakeClient([])
     gfid._seed_cookies_once(fresh)
-    assert fresh._session().cookies.set_calls == []  # stale → re-warm, don't seed
+    assert fresh._session().cookies.saved_sets == []  # stale → re-warm, don't seed
 
 
 def test_seed_uses_fresh_cache_within_ttl(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -202,7 +213,7 @@ def test_seed_uses_fresh_cache_within_ttl(monkeypatch: pytest.MonkeyPatch, tmp_p
     )
     fresh = _FakeClient([])
     gfid._seed_cookies_once(fresh)
-    assert fresh._session().cookies.set_calls == [("NID", "v", ".google.com", "/")]
+    assert fresh._session().cookies.saved_sets == [("NID", "v", ".google.com", "/")]
 
 
 def test_seed_runs_only_once_per_process(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -215,7 +226,7 @@ def test_seed_runs_only_once_per_process(monkeypatch: pytest.MonkeyPatch, tmp_pa
     fresh = _FakeClient([])
     gfid._seed_cookies_once(fresh)
     gfid._seed_cookies_once(fresh)  # second call is a no-op
-    assert len(fresh._session().cookies.set_calls) == 1
+    assert fresh._session().cookies.set_calls == [_CONSENT_SET, ("NID", "v", ".google.com", "/")]
 
 
 def test_persist_runs_only_once_per_process(
@@ -337,7 +348,7 @@ def test_seed_ignores_corrupt_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     _plant_cache(tmp_path, "{not valid json")
     fresh = _FakeClient([])
     gfid._seed_cookies_once(fresh)  # must not raise
-    assert fresh._session().cookies.set_calls == []
+    assert fresh._session().cookies.saved_sets == []
 
 
 def test_persist_skips_when_no_allowlisted_cookie(
@@ -401,7 +412,7 @@ def test_each_thread_gets_seeded(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     for th in threads:
         th.join()
 
-    assert all(c._session().cookies.set_calls for c in clients), (
+    assert all(c._session().cookies.saved_sets for c in clients), (
         "a thread ran with a cold, NID-less session"
     )
 
@@ -422,7 +433,7 @@ def test_seeding_still_runs_once_within_one_thread(
     first, second = _FakeClient([]), _FakeClient([])
     gfid._seed_cookies_once(first)
     gfid._seed_cookies_once(second)
-    assert first._session().cookies.set_calls
+    assert first._session().cookies.saved_sets
     assert second._session().cookies.set_calls == []
 
 
@@ -466,7 +477,7 @@ def test_an_allowlisted_google_domain_is_still_seeded(
     )
     fresh = _FakeClient([])
     gfid._seed_cookies_once(fresh)
-    assert fresh._session().cookies.set_calls == [("NID", "legitimate", domain, "/")]
+    assert fresh._session().cookies.saved_sets == [("NID", "legitimate", domain, "/")]
 
 
 @pytest.mark.parametrize("premade", [False, True], ids=["fresh", "already-there-and-0755"])
@@ -530,7 +541,7 @@ def test_a_tampered_cache_cannot_inject_arbitrary_cookies(
     )
     fresh = _FakeClient([])
     gfid._seed_cookies_once(fresh)
-    assert fresh._session().cookies.set_calls == [("NID", "legitimate", ".google.com", "/")]
+    assert fresh._session().cookies.saved_sets == [("NID", "legitimate", ".google.com", "/")]
 
 
 def test_the_temp_file_is_owner_only_while_it_is_being_written(
@@ -607,3 +618,124 @@ def test_cookie_jar_raises_when_no_known_shape() -> None:
 
     with pytest.raises(AttributeError):
         _ = _cookie_jar(_Alien())
+
+
+# ─────────────── the consent cookie: seeded whatever the cache holds ──────────
+
+
+def test_a_first_ever_run_seeds_the_consent_cookie(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """EU egress meets the consent interstitial without a SOCS cookie. A run
+    with no saved cache is the one that most needs it, so it is not gated on
+    the cache."""
+    _reset(monkeypatch, tmp_path)
+    fresh = _FakeClient([])
+    gfid._seed_cookies_once(fresh)
+    assert fresh._session().cookies.set_calls == [_CONSENT_SET]
+
+
+def test_the_consent_cookie_rides_beside_a_saved_nid(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _reset(monkeypatch, tmp_path)
+    _write_cache(tmp_path, [_SAVED_NID], saved_at=time.time())
+    fresh = _FakeClient([])
+    gfid._seed_cookies_once(fresh)
+    assert fresh._session().cookies.set_calls == [_CONSENT_SET, ("NID", "v", ".google.com", "/")]
+
+
+def test_a_consent_choice_already_in_the_jar_is_kept(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _reset(monkeypatch, tmp_path)
+    held = _FakeClient([_JarCookie("SOCS", "mine", ".google.com")])
+    gfid._seed_cookies_once(held)
+    assert held._session().cookies.set_calls == []
+
+
+@pytest.mark.parametrize("domain", [".google.com.evil.example", "consent.google.com"])
+def test_a_socs_that_never_reaches_www_does_not_count_as_held(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, domain: str
+) -> None:
+    """Only a SOCS sent to www.google.com stands for a consent choice there; one
+    scoped to a lookalike host or another Google subdomain is never sent."""
+    _reset(monkeypatch, tmp_path)
+    client = _FakeClient([_JarCookie("SOCS", "x", domain)])
+    gfid._seed_cookies_once(client)
+    assert client._session().cookies.set_calls == [_CONSENT_SET]
+
+
+def test_a_consent_seed_failure_is_not_fatal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A jar that refuses the set leaves the session as it was; the saved NID
+    is still seeded after it."""
+    _reset(monkeypatch, tmp_path)
+    _write_cache(tmp_path, [_SAVED_NID], saved_at=time.time())
+
+    class _RefusesConsent(_FakeCookies):
+        @override
+        def set(self, name: str, value: str, domain: str = "/", path: str = "/") -> None:
+            if name == gfc.CONSENT_COOKIE_NAME:
+                raise RuntimeError("jar refused the cookie")
+            super().set(name, value, domain, path)
+
+    client = _FakeClient([])
+    client._sessions.cookies = _RefusesConsent([])
+    gfid._seed_cookies_once(client)
+    assert client._session().cookies.set_calls == [("NID", "v", ".google.com", "/")]
+
+
+def test_the_search_page_get_carries_the_consent_cookie(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`_fetch_page` seeds the session before its GET, so the first request a
+    process makes already carries the consent choice."""
+    _reset(monkeypatch, tmp_path)
+    seen_at_get: list[list[tuple[str, str, str, str]]] = []
+    client = _FakeClient([])
+
+    class _Resp:
+        text = ""
+        url = "https://www.google.com/travel/flights"
+        status_code = 200
+
+    def _get(_client: Any, _url: str) -> _Resp:
+        seen_at_get.append(list(client._session().cookies.set_calls))
+        return _Resp()
+
+    monkeypatch.setattr(gfid, "get_client", lambda: client)
+    monkeypatch.setattr(gfid, "_get_search_page", _get)
+
+    def _url(*_a: object, **_kw: object) -> str:
+        return "https://www.google.com/x"
+
+    monkeypatch.setattr(gfid, "search_page_url", _url)
+    gfid._fetch_page(cast("Any", None))
+    assert seen_at_get == [[_CONSENT_SET]]
+
+
+def test_the_consent_cookie_lands_in_a_real_curl_cffi_jar(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The fakes above mirror curl_cffi's cookie API; this holds the real one to
+    it: the cookie is domain-wide on google.com, and a SOCS already in the jar
+    is recognized as held."""
+    from curl_cffi.requests import Cookies
+
+    _reset(monkeypatch, tmp_path)
+    cookies = Cookies()
+
+    class _RealSession:
+        def __init__(self) -> None:
+            self.cookies = cookies
+
+    class _RealClient:
+        def _session(self) -> _RealSession:
+            return _RealSession()
+
+    gfid._seed_consent_cookie(_RealClient())
+    gfid._seed_consent_cookie(_RealClient())
+    held = [(c.name, c.value, c.domain) for c in cookies.jar]
+    assert held == [(gfc.CONSENT_COOKIE_NAME, gfc.CONSENT_COOKIE_VALUE, ".google.com")]

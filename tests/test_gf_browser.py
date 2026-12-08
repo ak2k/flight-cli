@@ -294,6 +294,23 @@ class _FakeContext:
         self.user_agent = _HEADED_UA
         self.cdp_error: BaseException | None = None
         self.cdp_sent: list[tuple[str, dict[str, Any] | None]] = []
+        # What the persistent profile already holds, and what the launch added.
+        self.stored_cookies: list[dict[str, Any]] = []
+        self.added_cookies: list[dict[str, Any]] = []
+        self.cookie_reads: list[Any] = []
+
+    def cookies(self, urls: Any = None) -> list[dict[str, Any]]:
+        from patchright.sync_api import BrowserContext
+
+        inspect.signature(BrowserContext.cookies).bind(None, urls)
+        self.cookie_reads.append(urls)
+        return list(self.stored_cookies)
+
+    def add_cookies(self, cookies: list[dict[str, Any]]) -> None:
+        from patchright.sync_api import BrowserContext
+
+        inspect.signature(BrowserContext.add_cookies).bind(None, cookies)
+        self.added_cookies.extend(cookies)
 
     def new_cdp_session(self, page: _FakePage) -> _FakeCdp:
         assert page is self._page
@@ -473,6 +490,58 @@ def test_the_navigation_waits_for_the_dom_so_the_body_read_is_bounded(
     the only bound rung 2 has — and `commit` returns before the body exists,
     leaving the read outside it. A default round trip makes 11 such reads."""
     pw = _install(monkeypatch, tmp_path)
+    with gfb.GfBrowserSession(headed=False) as session:
+        session.get_html(_PAGE_URL)
+    assert _page_of(pw).gotos == [(_PAGE_URL, "domcontentloaded", 30_000)]
+
+
+def test_the_launch_seeds_the_consent_cookie(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """EU egress meets the consent interstitial without a SOCS cookie, so a
+    profile that has none gets one before the first navigation."""
+    pw = _install(monkeypatch, tmp_path)
+    with gfb.GfBrowserSession(headed=False) as session:
+        session.get_html(_PAGE_URL)
+    context = pw.chromium._context
+    assert context.added_cookies == [
+        {
+            "name": "SOCS",
+            "value": gfc.CONSENT_COOKIE_VALUE,
+            "domain": ".google.com",
+            "path": "/",
+            "secure": True,
+            "sameSite": "Lax",
+        }
+    ]
+    assert context.cookie_reads == ["https://www.google.com"]
+
+
+def test_the_launch_keeps_a_consent_choice_the_profile_holds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """A SOCS already in the persistent profile, such as one chosen by hand in a
+    headed window, is the user's and stays."""
+    pw = _install(monkeypatch, tmp_path)
+    pw.chromium._context.stored_cookies = [
+        {"name": "SOCS", "value": "mine", "domain": ".google.com", "path": "/"}
+    ]
+    with gfb.GfBrowserSession(headed=False) as session:
+        session.get_html(_PAGE_URL)
+    assert pw.chromium._context.added_cookies == []
+
+
+def test_a_consent_seed_failure_does_not_stop_the_launch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """Seeding is best-effort: the navigation still runs, and a wall it meets is
+    refused by the parser as consent."""
+    pw = _install(monkeypatch, tmp_path)
+
+    def _refuse(_cookies: list[dict[str, Any]]) -> None:
+        raise RuntimeError("context refused the cookie")
+
+    monkeypatch.setattr(pw.chromium._context, "add_cookies", _refuse)
     with gfb.GfBrowserSession(headed=False) as session:
         session.get_html(_PAGE_URL)
     assert _page_of(pw).gotos == [(_PAGE_URL, "domcontentloaded", 30_000)]
