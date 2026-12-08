@@ -35,11 +35,14 @@ _CONSENT_SET = (gfc.CONSENT_COOKIE_NAME, gfc.CONSENT_COOKIE_VALUE, ".google.com"
 
 
 class _JarCookie:
-    def __init__(self, name: str, value: str, domain: str, path: str = "/") -> None:
+    def __init__(
+        self, name: str, value: str, domain: str, path: str = "/", expires: int | None = None
+    ) -> None:
         self.name = name
         self.value = value
         self.domain = domain
         self.path = path
+        self.expires = expires
 
 
 class _FakeCookies:
@@ -666,6 +669,50 @@ def test_a_socs_that_never_reaches_www_does_not_count_as_held(
     assert client._session().cookies.set_calls == [_CONSENT_SET]
 
 
+@pytest.mark.parametrize(
+    ("path", "expires"),
+    [
+        ("/maps", None),
+        ("/travel/flightsx", None),
+        ("/travel/flights/search", None),
+        ("/", 1),
+    ],
+    ids=["other-path", "path-prefix-not-segment", "deeper-path", "expired"],
+)
+def test_a_socs_the_search_page_would_not_carry_does_not_count_as_held(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, path: str, expires: int | None
+) -> None:
+    """A SOCS scoped to a path outside /travel/flights, or already expired, is
+    not sent with the search, so the seed still goes in."""
+    _reset(monkeypatch, tmp_path)
+    client = _FakeClient([_JarCookie("SOCS", "x", ".google.com", path, expires)])
+    gfid._seed_cookies_once(client)
+    assert client._session().cookies.set_calls == [_CONSENT_SET]
+
+
+@pytest.mark.parametrize("path", ["/travel", "/travel/", "/travel/flights"])
+def test_a_socs_scoped_to_the_search_path_counts_as_held(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, path: str
+) -> None:
+    _reset(monkeypatch, tmp_path)
+    future = int(time.time()) + 3600
+    client = _FakeClient([_JarCookie("SOCS", "mine", ".google.com", path, future)])
+    gfid._seed_cookies_once(client)
+    assert client._session().cookies.set_calls == []
+
+
+def test_a_host_only_google_com_socs_does_not_count_as_held(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A host-only cookie for google.com is not sent to www.google.com."""
+    _reset(monkeypatch, tmp_path)
+    cookie = _JarCookie("SOCS", "x", "google.com")
+    cookie.domain_specified = False  # pyright: ignore[reportAttributeAccessIssue]
+    client = _FakeClient([cookie])
+    gfid._seed_cookies_once(client)
+    assert client._session().cookies.set_calls == [_CONSENT_SET]
+
+
 def test_a_consent_seed_failure_is_not_fatal(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -739,3 +786,47 @@ def test_the_consent_cookie_lands_in_a_real_curl_cffi_jar(
     gfid._seed_consent_cookie(_RealClient())
     held = [(c.name, c.value, c.domain) for c in cookies.jar]
     assert held == [(gfc.CONSENT_COOKIE_NAME, gfc.CONSENT_COOKIE_VALUE, ".google.com")]
+
+
+def test_an_expired_socs_in_a_real_curl_cffi_jar_is_replaced(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The real jar's cookies carry expiry as `expires`, which the held check reads."""
+    from http.cookiejar import Cookie
+
+    from curl_cffi.requests import Cookies
+
+    _reset(monkeypatch, tmp_path)
+    cookies = Cookies()
+    cookies.jar.set_cookie(
+        Cookie(
+            version=0,
+            name=gfc.CONSENT_COOKIE_NAME,
+            value="stale",
+            port=None,
+            port_specified=False,
+            domain=".google.com",
+            domain_specified=True,
+            domain_initial_dot=True,
+            path="/",
+            path_specified=True,
+            secure=True,
+            expires=1,
+            discard=False,
+            comment=None,
+            comment_url=None,
+            rest={},
+        )
+    )
+
+    class _RealSession:
+        def __init__(self) -> None:
+            self.cookies = cookies
+
+    class _RealClient:
+        def _session(self) -> _RealSession:
+            return _RealSession()
+
+    gfid._seed_consent_cookie(_RealClient())
+    values = [c.value for c in cookies.jar if c.name == gfc.CONSENT_COOKIE_NAME]
+    assert values == [gfc.CONSENT_COOKIE_VALUE]

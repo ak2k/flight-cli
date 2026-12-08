@@ -100,6 +100,7 @@ from ._gf_common import (
     GfTransportMode,
     PageFetch,
     cache_dir,
+    consent_path_matches,
 )
 from ._gf_errors import (
     BROWSER_DEFAULT_REMEDY,
@@ -1469,16 +1470,31 @@ def _seed_cookies_once(client: Any) -> None:
 _CONSENT_HOSTS = frozenset({_GOOGLE_DOMAIN, f"www.{_GOOGLE_DOMAIN}"})
 
 
+def _consent_cookie_is_sent(cookie: Any) -> bool:
+    """Whether `cookie` is a SOCS the jar would send with a search page: domain,
+    path and expiry all match."""
+    if cookie.name != CONSENT_COOKIE_NAME:
+        return False
+    domain = str(cookie.domain or "").lower()
+    host = domain.lstrip(".")
+    # A host-only google.com cookie is not sent to www.google.com.
+    domain_wide = domain.startswith(".") or bool(getattr(cookie, "domain_specified", True))
+    if host not in _CONSENT_HOSTS or (host == _GOOGLE_DOMAIN and not domain_wide):
+        return False
+    if not consent_path_matches(str(cookie.path or "/")):
+        return False
+    expires = getattr(cookie, "expires", None)
+    return expires is None or float(expires) > time.time()
+
+
 def _seed_consent_cookie(client: Any) -> None:
     """Put the consent cookie on the session unless it already holds a SOCS
-    for Google. Best-effort: a failure leaves the session as it was, and a
-    consent wall then still surfaces as `GfConsentError`."""
+    that a search page request would carry. Best-effort: a failure leaves the
+    session as it was, and a consent wall then still surfaces as
+    `GfConsentError`."""
     try:
         cookies = _cookie_jar(client)
-        held = any(
-            c.name == CONSENT_COOKIE_NAME and c.domain.lstrip(".").lower() in _CONSENT_HOSTS
-            for c in cookies.jar  # pyright: ignore[reportAny]
-        )
+        held = any(_consent_cookie_is_sent(c) for c in cookies.jar)  # pyright: ignore[reportAny]
         if not held:
             cookies.set(
                 CONSENT_COOKIE_NAME,

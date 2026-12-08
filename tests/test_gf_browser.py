@@ -26,6 +26,7 @@ import signal
 import sys
 import threading
 import time
+import urllib.parse
 from datetime import date
 from typing import TYPE_CHECKING, Any, cast
 
@@ -196,6 +197,10 @@ class _FakePage:
         self.dom = ""
         self.content_error: BaseException | None = None
         self.content_reads = 0
+        # The cookies the context would send with each navigation, captured as
+        # it starts, so a test can tell a seed before the first goto from one after.
+        self.context: _FakeContext | None = None
+        self.cookies_at_goto: list[list[dict[str, Any]]] = []
 
     def on(self, event: str, f: Callable[[Any], None]) -> None:
         from patchright.sync_api import Page
@@ -254,6 +259,8 @@ class _FakePage:
 
     def goto(self, url: str, *, wait_until: str, timeout: float) -> _FakeResponse | None:
         self.gotos.append((url, wait_until, timeout))
+        if self.context is not None:
+            self.cookies_at_goto.append(self.context.sent_to(url))
         self.url = url
         outcome = self._outcomes[min(len(self.gotos) - 1, len(self._outcomes) - 1)]
         # `BaseException` for the same reason as the body read: under the
@@ -298,13 +305,41 @@ class _FakeContext:
         self.stored_cookies: list[dict[str, Any]] = []
         self.added_cookies: list[dict[str, Any]] = []
         self.cookie_reads: list[Any] = []
+        page.context = self
+
+    def sent_to(self, url: str, *, prefix_only: bool = False) -> list[dict[str, Any]]:
+        """The unexpired cookies Chrome would send to `url` (RFC 6265 path-match;
+        an `expires` of -1 is a session cookie). `prefix_only` is how
+        `BrowserContext.cookies(url)` filters instead: a plain path prefix."""
+        target = urllib.parse.urlsplit(url).path or "/"
+
+        def matches(path: str) -> bool:
+            if prefix_only:
+                return target.startswith(path)
+            return target == path or (
+                target.startswith(path) and (path.endswith("/") or target[len(path)] == "/")
+            )
+
+        def live(c: dict[str, Any]) -> bool:
+            expires = c.get("expires", -1)
+            return expires == -1 or expires > time.time()
+
+        return [
+            c
+            for c in self.stored_cookies + self.added_cookies
+            if matches(c.get("path", "/")) and live(c)
+        ]
 
     def cookies(self, urls: Any = None) -> list[dict[str, Any]]:
         from patchright.sync_api import BrowserContext
 
         inspect.signature(BrowserContext.cookies).bind(None, urls)
         self.cookie_reads.append(urls)
-        return list(self.stored_cookies)
+        return (
+            self.sent_to(urls, prefix_only=True)
+            if isinstance(urls, str)
+            else list(self.stored_cookies)
+        )
 
     def add_cookies(self, cookies: list[dict[str, Any]]) -> None:
         from patchright.sync_api import BrowserContext
@@ -514,7 +549,10 @@ def test_the_launch_seeds_the_consent_cookie(
             "sameSite": "Lax",
         }
     ]
-    assert context.cookie_reads == ["https://www.google.com"]
+    assert context.cookie_reads == [gfc.CONSENT_PAGE_URL]
+    assert [c["value"] for c in _page_of(pw).cookies_at_goto[0] if c["name"] == "SOCS"] == [
+        gfc.CONSENT_COOKIE_VALUE
+    ]
 
 
 def test_the_launch_keeps_a_consent_choice_the_profile_holds(
@@ -529,6 +567,49 @@ def test_the_launch_keeps_a_consent_choice_the_profile_holds(
     with gfb.GfBrowserSession(headed=False) as session:
         session.get_html(_PAGE_URL)
     assert pw.chromium._context.added_cookies == []
+    assert [c["value"] for c in _page_of(pw).cookies_at_goto[0]] == ["mine"]
+
+
+def test_a_profile_socs_stored_under_travel_is_not_duplicated(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """A SOCS the profile keeps for /travel is sent with the search pages, so
+    it counts as held; querying the root URL would miss it and add a second."""
+    pw = _install(monkeypatch, tmp_path)
+    pw.chromium._context.stored_cookies = [
+        {"name": "SOCS", "value": "mine", "domain": ".google.com", "path": "/travel"}
+    ]
+    with gfb.GfBrowserSession(headed=False) as session:
+        session.get_html(_PAGE_URL)
+    assert pw.chromium._context.added_cookies == []
+
+
+def test_an_expired_profile_socs_does_not_count_as_held(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    pw = _install(monkeypatch, tmp_path)
+    pw.chromium._context.stored_cookies = [
+        {"name": "SOCS", "value": "old", "domain": ".google.com", "path": "/", "expires": 1}
+    ]
+    with gfb.GfBrowserSession(headed=False) as session:
+        session.get_html(_PAGE_URL)
+    assert [c["value"] for c in _page_of(pw).cookies_at_goto[0]] == [gfc.CONSENT_COOKIE_VALUE]
+
+
+@pytest.mark.parametrize("path", ["/maps", "/travel/flight"])
+def test_a_profile_socs_for_another_path_does_not_count_as_held(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, path: str
+) -> None:
+    """`/travel/flight` is a string prefix of the search path, which is all
+    `cookies(url)` checks, but not a path segment, so Chrome never sends it."""
+    pw = _install(monkeypatch, tmp_path)
+    pw.chromium._context.stored_cookies = [
+        {"name": "SOCS", "value": "mine", "domain": ".google.com", "path": path}
+    ]
+    with gfb.GfBrowserSession(headed=False) as session:
+        session.get_html(_PAGE_URL)
+    assert [c["value"] for c in pw.chromium._context.added_cookies] == [gfc.CONSENT_COOKIE_VALUE]
+    assert [c["value"] for c in _page_of(pw).cookies_at_goto[0]] == [gfc.CONSENT_COOKIE_VALUE]
 
 
 def test_a_consent_seed_failure_does_not_stop_the_launch(

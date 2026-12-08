@@ -23,7 +23,8 @@ from a moved layout. Read before touching `_gf_errors.py`,
   both rungs seed one before their first request (`_gf_common.CONSENT_COOKIE_*`:
   rung 1 in `_seed_consent_cookie` on each thread's session, whether or not a
   saved NID exists; rung 2 in `_gf_browser._seed_consent_cookie` on the
-  persistent profile). A SOCS already held is left alone. Measured 2026-12-08
+  persistent profile). A SOCS that the jar or profile would already send to
+  `/travel/flights` (domain, path and expiry match) is left alone. Measured 2026-12-08
   from a German egress: no cookie and `CONSENT=YES+cb...` both redirect to
   consent.google.com; `SOCS=CAESHAgBEhJnd3NfMjAyMzA4MTAtMF9SQzIaAmVuIAEaBgiAo_CmBg`
   serves the board with `ds:1`. This error therefore usually means the seeded value

@@ -56,8 +56,10 @@ from ._gf_common import (
     CONSENT_COOKIE_DOMAIN,
     CONSENT_COOKIE_NAME,
     CONSENT_COOKIE_VALUE,
+    CONSENT_PAGE_URL,
     PageFetch,
     cache_dir,
+    consent_path_matches,
 )
 from ._gf_errors import BROWSER_DEFAULT_REMEDY, GfBrowserUnavailableError
 
@@ -801,17 +803,17 @@ def _swallow(what: str, shutdown: Callable[[], object]) -> KeyboardInterrupt | N
 
 
 def _seed_consent_cookie(context: Any) -> None:
-    """Add the consent cookie to the profile unless it already holds a SOCS for
-    Google, such as a choice made by hand in a `--gf-headed` window, which the
-    persistent profile keeps.
+    """Add the consent cookie to the profile unless it already holds a SOCS that
+    Chrome would send to the search pages, such as a choice made by hand in a
+    `--gf-headed` window, which the persistent profile keeps.
 
     Best-effort, like rung 1's: a context that cannot read or add cookies fails
     its navigation next and is refused there, and a consent wall still surfaces
     as `GfConsentError`."""
     try:
         held = any(
-            c.get("name") == CONSENT_COOKIE_NAME
-            for c in context.cookies("https://www.google.com")  # pyright: ignore[reportAny]
+            c.get("name") == CONSENT_COOKIE_NAME and consent_path_matches(c.get("path", "/"))
+            for c in context.cookies(CONSENT_PAGE_URL)  # pyright: ignore[reportAny]
         )
         if not held:
             context.add_cookies(
