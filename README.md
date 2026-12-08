@@ -18,6 +18,17 @@ uv venv && uv pip install -e .
 
 Requires Python 3.12+.
 
+With Nix, no clone is needed:
+
+```sh
+nix run github:ak2k/flight-cli -- doctor
+nix run github:ak2k/flight-cli#browser -- doctor   # adds patchright; uses your installed Chrome
+```
+
+`#browser` looks for Chrome only at its standard install path. Where Chrome
+lives elsewhere, as on NixOS, set `FLIGHT_CLI_GF_BROWSER_BIN` to its binary,
+for example `$(command -v google-chrome-stable)`.
+
 ### Shell completion
 
 `flight --install-completion` adds tab completion to the current shell (bash,
