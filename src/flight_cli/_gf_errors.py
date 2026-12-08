@@ -50,7 +50,10 @@ class GfConsentError(GfBackendError):
     """Google served its consent interstitial instead of the search page.
 
     The consent page carries no `ds:1` payload, so there is nothing to parse.
-    Seen from EU/EEA egress; a US-egress session normally never hits it."""
+    EU/EEA egress meets it without a consent cookie. Both rungs seed one
+    (`_gf_common.CONSENT_COOKIE_VALUE`), so from either egress this usually
+    means Google stopped accepting that value; a seed that failed, which is
+    logged at debug, reads the same."""
 
 
 class GfPageShapeError(GfBackendError):
