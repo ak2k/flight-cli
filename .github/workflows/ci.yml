@@ -48,3 +48,7 @@ jobs:
       - name: Inner loop (nix develop)
         if: ${{ hashFiles('flake.nix') != '' }}
         run: nix develop -c make check
+
+      - name: Package builds and imports (nix flake check)
+        if: ${{ hashFiles('flake.nix') != '' }}
+        run: nix flake check -L

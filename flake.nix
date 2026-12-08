@@ -7,9 +7,20 @@
       url = "github:pyproject-nix/pyproject.nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    uv2nix = {
+      url = "github:pyproject-nix/uv2nix";
+      inputs.pyproject-nix.follows = "pyproject-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    pyproject-build-systems = {
+      url = "github:pyproject-nix/build-system-pkgs";
+      inputs.pyproject-nix.follows = "pyproject-nix";
+      inputs.uv2nix.follows = "uv2nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
-  outputs = { self, nixpkgs, pyproject-nix }:
+  outputs = { self, nixpkgs, pyproject-nix, uv2nix, pyproject-build-systems }:
     let
       inherit (nixpkgs) lib;
       systems = [ "aarch64-darwin" "x86_64-darwin" "aarch64-linux" "x86_64-linux" ];
@@ -25,6 +36,36 @@
         "python"
         + toString (builtins.elemAt lowerBound.version.release 0)
         + toString (builtins.elemAt lowerBound.version.release 1);
+
+      # The installable CLI, built from uv.lock so `nix run` resolves exactly
+      # what `uv sync` does. `default` leaves out the patchright extra, since
+      # the browser rung needs a Chrome the closure does not carry; without it
+      # that rung is skipped and the http rung and Matrix still work.
+      # `browser` adds the extra for a host that has Chrome installed.
+      workspace = uv2nix.lib.workspace.loadWorkspace { workspaceRoot = ./.; };
+      lockOverlay = workspace.mkPyprojectOverlay { sourcePreference = "wheel"; };
+      sdistOverrides = final: prev: {
+        # Ships an sdist only, with no pyproject.toml.
+        ratelimit = prev.ratelimit.overrideAttrs (old: {
+          nativeBuildInputs = (old.nativeBuildInputs or [ ])
+            ++ final.resolveBuildSystem { setuptools = [ ]; };
+        });
+      };
+      pythonSetFor = system:
+        let pkgs = pkgsFor system;
+        in
+        (pkgs.callPackage pyproject-nix.build.packages {
+          python = pkgs.${pyAttr};
+        }).overrideScope (lib.composeManyExtensions [
+          pyproject-build-systems.overlays.wheel
+          lockOverlay
+          sdistOverrides
+        ]);
+      venvFor = system:
+        (pythonSetFor system).mkVirtualEnv "flight-cli-env" workspace.deps.default;
+      browserVenvFor = system:
+        (pythonSetFor system).mkVirtualEnv "flight-cli-browser-env"
+          (workspace.deps.default // { flight-cli = [ "browser" ]; });
     in
     {
       devShells = forAllSystems (system:
@@ -80,8 +121,20 @@
                   "--prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib ]}"}
             '';
           };
+          pythonSet = pythonSetFor system;
+          util = pkgs.callPackages pyproject-nix.build.util { };
         in
         {
+          # Only `flight` on PATH, not the venv's python and dependency scripts.
+          default = util.mkApplication {
+            venv = venvFor system;
+            package = pythonSet.flight-cli;
+          };
+          browser = util.mkApplication {
+            venv = browserVenvFor system;
+            package = pythonSet.flight-cli;
+          };
+
           # What a remote test run needs to sync the locked env and run pytest.
           factory-tools = pkgs.buildEnv {
             name = "factory-tools";
@@ -89,11 +142,22 @@
           };
         });
 
-      # To `nix build` the project itself (for nixpkgs PRs, NixOS modules,
-      # home-manager), enable uv2nix: https://pyproject-nix.github.io/uv2nix/
-      # Then also add `nix build .#default` to ci.yml.
-      #
-      # packages.default = ...;
-      # apps = forAllSystems (system: { default = ...; });
+      # The packaged env loads its compiled extensions (curl_cffi needs
+      # libstdc++ on Linux) and the CLI imports. Offline: no search runs.
+      checks = forAllSystems (system: {
+        imports = (pkgsFor system).runCommand "flight-cli-imports" { } ''
+          ${venvFor system}/bin/python -I -c 'import curl_cffi, flight_cli.cli'
+          ${self.packages.${system}.default}/bin/flight --help > /dev/null
+          touch $out
+        '';
+      });
+
+      apps = forAllSystems (system: {
+        default = {
+          type = "app";
+          program = "${self.packages.${system}.default}/bin/flight";
+          meta.description = "flight-cli";
+        };
+      });
     };
 }
