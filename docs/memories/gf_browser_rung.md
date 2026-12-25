@@ -63,13 +63,18 @@ rung 1, requests alternating 4 s apart: 0 of 4 reads under
 own UA got the same 2-entry page. Headless Chrome under the plain token was not
 measured there.
 
-A multi-airport search reads a full board under plain `Chrome`: 214 rows on
-NYC-LON and 300, the cap, on MIA,FLL-NYC, both 2026-12-25, when the token did
-not change the fares a served board listed. It had on 2026-10-05: on NYC-LON
-2026-11-04, same URL, `Chrome` read 72 rows from USD679 and `HeadlessChrome` 300
-from USD488, while a single airport pair (BOS-LHR, EWR-LGW, JFK-LAX) read one
-board under either. `tests/test_gf_rung_parity.py` replays the nine pages behind
-the 2026-10-05 figures.
+A multi-airport board can be missing fares, even below the 300-row cap. Under
+plain `Chrome` one NYC-LON page read 214 rows on 2026-12-25, while the same
+search read one airport pair at a time gave 925 fares. No cap line prints for
+such a board and `complete` stays true, so nothing in the output says fares are
+missing. MIA,FLL-NYC read 300 rows, the cap, the same day.
+
+On 2026-12-25 the token did not change the fares a served board listed. It had
+on 2026-10-05: on NYC-LON 2026-11-04, same URL, `Chrome` read 72 rows from
+USD679 and `HeadlessChrome` 300 from USD488, so the plain board lacked the
+cheapest fare. A single airport pair (BOS-LHR, EWR-LGW, JFK-LAX) read one board
+under either. `tests/test_gf_rung_parity.py` replays the nine pages behind the
+2026-10-05 figures.
 
 The override carries no `userAgentMetadata`, and Chrome then sends no
 `Sec-CH-UA*` header and leaves `navigator.userAgentData.brands` empty (measured

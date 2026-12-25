@@ -7,10 +7,11 @@ day these pages were read, NYC-LON had 300 rows under that token and 72 under
 `Chrome`.
 
 The `rung_parity/` fixtures are the gzip'd `ds:1` of live pages, one search
-each read three ways: curl_cffi's own UA ("curated"), curl_cffi with the
-`HeadlessChrome` token ("token"), and headless Chrome's own UA ("chrome"). NYC-LON 2026-11-04 is the
-multi-airport query; BOS-LHR, EWR-LGW and JFK-LAX are single airport pairs,
-whose board is the same under either UA.
+each read three ways, named in the file: curl_cffi's own plain `Chrome` UA
+(`curated`), curl_cffi with the `HeadlessChrome` token (`token`), and headless
+Chrome's own UA (`chrome`). NYC-LON 2026-11-04 is the multi-airport query;
+BOS-LHR, EWR-LGW and JFK-LAX are single airport pairs, whose board is the same
+under either UA.
 """
 
 from __future__ import annotations
@@ -79,8 +80,8 @@ class _UaSession:
     User-Agent a request carries. The first `boardless` plain reads are served a
     page with no board on it."""
 
-    def __init__(self, *, curated: str, headless: str, boardless: int = 0) -> None:
-        self._curated, self._headless, self._boardless = curated, headless, boardless
+    def __init__(self, *, plain: str, headless: str, boardless: int = 0) -> None:
+        self._plain, self._headless, self._boardless = plain, headless, boardless
         self.headers = dict(_FLI_HEADERS)
         self.cookies = _NullCookies()
         self.uas: list[str] = []
@@ -94,7 +95,7 @@ class _UaSession:
         if self._boardless:
             self._boardless -= 1
             return _FakeResponse(text=_NO_BOARD)
-        return _FakeResponse(text=self._curated)
+        return _FakeResponse(text=self._plain)
 
 
 class _UaClient:
@@ -138,9 +139,9 @@ def _chrome(monkeypatch: pytest.MonkeyPatch, *pages: str) -> _Chrome:
 
 
 def _serve(
-    monkeypatch: pytest.MonkeyPatch, *, curated: str, headless: str, boardless: int = 0
+    monkeypatch: pytest.MonkeyPatch, *, plain: str, headless: str, boardless: int = 0
 ) -> _UaSession:
-    session = _UaSession(curated=_html(curated), headless=_html(headless), boardless=boardless)
+    session = _UaSession(plain=_html(plain), headless=_html(headless), boardless=boardless)
     monkeypatch.setattr(gfid, "get_client", lambda: _UaClient(session))
     return session
 
@@ -153,26 +154,25 @@ _SINGLE_PAIRS = [
 
 
 @pytest.mark.parametrize(
-    ("curated", "headless", "chrome"),
+    ("plain", "headless", "chrome"),
     [
         ("ds1_nyc_lon_curated", "ds1_nyc_lon_token", "ds1_nyc_lon_curated"),
-        *((curated, headless, curated) for curated, headless in _SINGLE_PAIRS),
+        *((plain, headless, plain) for plain, headless in _SINGLE_PAIRS),
     ],
     ids=["nyc-lon", "bos-lhr", "ewr-lgw", "jfk-lax"],
 )
 def test_both_rungs_read_one_board(
-    curated: str,
+    plain: str,
     headless: str,
     chrome: str,
     gf_session: Callable[..., Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Red at 0062f4c for nyc-lon alone: rung 1 sent `HeadlessChrome` and read
-    300 rows from USD488, where a plain `Chrome` reads 72 from
-    USD679. A single airport pair was one board under either UA, so its case is
-    green there too."""
+    300 rows from USD488, where a plain `Chrome` reads 72 from USD679. A single
+    airport pair was one board under either UA, so its case is green there too."""
     gf_session()
-    _serve(monkeypatch, curated=curated, headless=headless)
+    _serve(monkeypatch, plain=plain, headless=headless)
     _chrome_serving(monkeypatch, chrome)
     filters = _one_way_filters()
     http = gfid._one_call_laddered(filters, gfid.HTTP_TRANSPORT)
@@ -181,12 +181,12 @@ def test_both_rungs_read_one_board(
 
 
 @pytest.mark.parametrize(
-    ("curated", "headless"), _SINGLE_PAIRS, ids=["bos-lhr", "ewr-lgw", "jfk-lax"]
+    ("plain", "headless"), _SINGLE_PAIRS, ids=["bos-lhr", "ewr-lgw", "jfk-lax"]
 )
-def test_a_single_airport_pair_is_one_board_under_either_ua(curated: str, headless: str) -> None:
+def test_a_single_airport_pair_is_one_board_under_either_ua(plain: str, headless: str) -> None:
     """Green at the base and the tip: the fixtures' own fact, which is what keeps
     a single-airport search's answer unchanged by the token."""
-    assert _shape(_board(curated)) == _shape(_board(headless))
+    assert _shape(_board(plain)) == _shape(_board(headless))
 
 
 def test_the_multi_airport_boards_differ_by_ua() -> None:
@@ -205,7 +205,7 @@ def test_a_search_page_get_carries_the_plain_ua_and_the_session_gains_none(
     headers are what fli set, before and after: a header set there would ride
     every other request fli makes on this thread."""
     gf_session()
-    session = _serve(monkeypatch, curated="ds1_jfk_lax_curated", headless="ds1_jfk_lax_token")
+    session = _serve(monkeypatch, plain="ds1_jfk_lax_curated", headless="ds1_jfk_lax_token")
     gfid._one_call_laddered(_one_way_filters(), gfid.HTTP_TRANSPORT, cheapest=cheapest)
     assert (session.uas, session.headers) == ([_PLAIN_UA], _FLI_HEADERS)
 
@@ -237,7 +237,7 @@ def test_a_page_with_no_board_is_read_again(
     URL carries the board."""
     gf_session()
     session = _serve(
-        monkeypatch, curated="ds1_nyc_lon_curated", headless="ds1_nyc_lon_token", boardless=1
+        monkeypatch, plain="ds1_nyc_lon_curated", headless="ds1_nyc_lon_token", boardless=1
     )
     board = gfid._one_call_laddered(_one_way_filters(), gfid.HTTP_TRANSPORT)
     assert (_shape(board), session.uas) == ((72, 679.0), [_PLAIN_UA, _PLAIN_UA])
@@ -250,7 +250,7 @@ def test_a_page_twice_with_no_board_is_read_a_third_time_with_the_same_ua(
     rung 2's board."""
     gf_session()
     session = _serve(
-        monkeypatch, curated="ds1_nyc_lon_curated", headless="ds1_nyc_lon_token", boardless=2
+        monkeypatch, plain="ds1_nyc_lon_curated", headless="ds1_nyc_lon_token", boardless=2
     )
     board = gfid._one_call_laddered(_one_way_filters(), gfid.HTTP_TRANSPORT)
     assert (_shape(board), session.uas) == ((72, 679.0), [_PLAIN_UA] * 3)
@@ -259,10 +259,10 @@ def test_a_page_twice_with_no_board_is_read_a_third_time_with_the_same_ua(
 def test_a_page_with_no_board_is_refused_after_three_reads(
     gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Three bound what a
-    page whose layout really changed costs before it is refused."""
+    """Three reads bound what a page whose layout really changed costs before it
+    is refused."""
     gf_session()
-    session = _UaSession(curated=_NO_BOARD, headless=_NO_BOARD)
+    session = _UaSession(plain=_NO_BOARD, headless=_NO_BOARD)
     monkeypatch.setattr(gfid, "get_client", lambda: _UaClient(session))
     with pytest.raises(GfPageShapeError, match="no readable ds:1 payload"):
         gfid._one_call_laddered(_one_way_filters(), gfid.HTTP_TRANSPORT)
@@ -275,7 +275,7 @@ def test_a_search_whose_pages_carry_no_board_is_refused(
     """No read falls back to another UA, whose page can be a different board, so
     the search says it read no board."""
     gf_session()
-    session = _UaSession(curated=_NO_BOARD, headless=_answered("ds1_nyc_lon_token"))
+    session = _UaSession(plain=_NO_BOARD, headless=_answered("ds1_nyc_lon_token"))
     monkeypatch.setattr(gfid, "get_client", lambda: _UaClient(session))
     monkeypatch.setattr(cli, "_run_matrix_path", _no_matrix)
     argv = [*_SEARCH, "NYC", "LON", "--dep", _DEP.isoformat(), "--fast", "--format", "json"]
