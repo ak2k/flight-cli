@@ -225,9 +225,11 @@ def test_one_of_two_combined_pages_refused_is_named_and_the_pairs_are_read(
 ) -> None:
     pairs = [(o, "LAX") for o in _EAST]
     first: Page = (_EAST[:6], ("LAX",))
-    refuse = {first: GfUpstreamStatusError(503)}.get
+    google = _Google(
+        pairs, refuse=lambda page: GfUpstreamStatusError(503) if page == first else None
+    )
     buf = capture_err(monkeypatch)
-    monkeypatch.setattr(gfid, "_one_call", _Google(pairs, refuse=refuse))
+    monkeypatch.setattr(gfid, "_one_call", google)
     board = cli._gflight_search(
         (Leg(origins=_EAST, destinations=("LAX",), date=_DEP),), SearchOptions(), 10
     )
