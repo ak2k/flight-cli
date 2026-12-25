@@ -109,7 +109,7 @@ _PLAIN_BODY = (
     '"itineraryDestinations", "itineraryStopCountList", "warningsItinerary"], '
     '"summarizerSet": "wholeTrip", "name": "calendarFollowup", "inputs": {"pax": '
     '{"adults": 1}, "cabin": "COACH", "page": {"current": 1, "size": 25}, "sliceIndex": '
-    '0, "sorts": "default", "firstDayOfWeek": "SUNDAY", "internalUser": false, '
+    '0, "sorts": "default", "firstDayOfWeek": "SUNDAY", '
     '"changeOfAirport": true, "checkAvailability": true, "maxLegsRelativeToMin": 1, '
     '"slices": [{"origins": ["JFK"], "destinations": ["LAX"], "date": "2026-10-20", '
     '"filter": {"warnings": {"values": []}}, "selected": false}, {"origins": ["LAX"], '
