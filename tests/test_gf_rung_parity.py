@@ -210,6 +210,12 @@ def test_a_search_page_get_carries_the_token_and_the_session_gains_none(
     assert (session.uas, session.headers) == ([_HEADLESS_UA], _FLI_HEADERS)
 
 
+def test_rung_one_never_sends_the_headless_token() -> None:
+    """Red at 0062f4c: Google answers the `HeadlessChrome` token with a page
+    that holds no flights."""
+    assert "HeadlessChrome" not in gfid._SEARCH_PAGE_UA
+
+
 def test_the_token_ua_is_curl_cffis_default_chrome() -> None:
     """Red at the base, which had no such UA. A curl_cffi upgrade that moves
     the `chrome` alias fails here: the UA would then claim one Chrome while the

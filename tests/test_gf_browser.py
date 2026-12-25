@@ -977,6 +977,18 @@ _HEADLESS_UA = (
 )
 
 
+def test_a_headless_page_sends_the_plain_chrome_token(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """Red at 0062f4c, which left headless Chrome its own `HeadlessChrome` UA."""
+    pw = _install(monkeypatch, tmp_path)
+    pw.chromium._context.user_agent = _HEADLESS_UA
+    with gfb.GfBrowserSession(headed=False) as session:
+        session.get_html(_PAGE_URL)
+    overrides = [p for m, p in pw.chromium._context.cdp_sent if m.endswith("setUserAgentOverride")]
+    assert overrides == [{"userAgent": _HEADED_UA}]
+
+
 @pytest.mark.parametrize(
     ("headed", "ua", "sent"),
     [
