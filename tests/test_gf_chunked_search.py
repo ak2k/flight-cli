@@ -756,7 +756,7 @@ def test_a_paged_board_counts_every_pages_rows_over_the_stop_ceiling(
         ret=ret,
     )
     assert result.exit_code == 0, result.output
-    assert len(google.calls) == (2 + 3 if ret else 2)
+    assert len(google.calls) == (2 + 3 if ret else 2 + len(_EAST))
     assert {page for page, pin in google.calls if pin is not None} <= {(_EAST[6:], ("LAX",))}
     over = (
         "Google Flights returned 2 rows over the stop ceiling it was asked for (0); "
@@ -902,7 +902,7 @@ def test_a_paged_table_prices_a_party_as_its_total(monkeypatch: pytest.MonkeyPat
         "3",
     )
     assert result.exit_code == 0, result.output
-    assert len(google.calls) == 2
+    assert len(google.calls) == 2 + len(_EAST)
     assert "total (2 travelers)" in result.stdout, result.stdout
 
 
