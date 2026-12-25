@@ -26,7 +26,7 @@ import re
 import shlex
 import sys
 import threading
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from functools import partial, wraps
@@ -7087,31 +7087,27 @@ def _gflight_pages(  # noqa: PLR0915 — one pass over the pages, an arm per way
     return merged
 
 
-@dataclass
-class _PageTotals:
+class _PageTotals(NamedTuple):
     """What a set of one-way pages counted beside their rows, summed."""
 
-    dropped: int = 0
-    unread: int = 0
-    stop_drops: StopDrops | None = None
+    dropped: int
+    unread: int
+    stop_drops: StopDrops
 
-    @classmethod
-    def of(cls, boards: Iterable[Board[Any]], asked: _PageAsk) -> _PageTotals:
-        from ._gf_postfilter import StopDrops  # noqa: PLC0415 — GF-only
-        from ._gflight_ids import (  # noqa: PLC0415 — fli, ~95 ms
-            _PageUnreadError,  # pyright: ignore[reportPrivateUsage] — the refusal that counts rows
-        )
 
-        drops = StopDrops()
-        total = cls(stop_drops=drops)
-        for board in boards:
-            total.dropped += board.dropped
-            total.unread += board.unread
-            _add_stop_drops(drops, board.stop_drops)
-        total.unread += sum(
-            e.unread for e in asked.failed.values() if isinstance(e, _PageUnreadError)
-        )
-        return total
+def _page_totals(boards: Sequence[Board[Any]], asked: _PageAsk) -> _PageTotals:
+    from ._gf_postfilter import StopDrops  # noqa: PLC0415 — GF-only
+    from ._gflight_ids import (  # noqa: PLC0415 — fli, ~95 ms
+        _PageUnreadError,  # pyright: ignore[reportPrivateUsage] — the refusal that counts rows
+    )
+
+    drops = StopDrops()
+    for board in boards:
+        _add_stop_drops(drops, board.stop_drops)
+    refused = (e.unread for e in asked.failed.values() if isinstance(e, _PageUnreadError))
+    return _PageTotals(
+        sum(b.dropped for b in boards), sum(b.unread for b in boards) + sum(refused), drops
+    )
 
 
 def _on_threads(work: Callable[[int], object], count: int, *, workers: int) -> None:
@@ -7204,23 +7200,22 @@ def _ask_pairs(
 
 def _report_pairs(asked: _PageAsk) -> None:
     """One stderr line per reason a pair page is missing, naming its pairs."""
-    why: dict[str, list[str]] = {}
+    missing: dict[str, list[str]] = {}
     for i in sorted({*asked.failed, *asked.unasked}):
         e = asked.failed.get(i)
         if e is None:
-            note = "not asked after another page stopped the search"
+            why = "not asked after another page stopped the search"
         elif type(e) is GfBackendError and e.__cause__ is not None:
-            note = f"the query failed: {_safe_text(e)}"
+            why = f"the query failed: {_safe_text(e)}"
         else:
             rung = _rung_reached(asked.gf_mode)
-            note = _gf_refusal(e, transport=rung, bags=asked.bags).note.removesuffix(".")
+            why = _gf_refusal(e, transport=rung, bags=asked.bags).note.removesuffix(".")
         leg = asked.pages[i][0]
-        why.setdefault(note, []).append(f"{leg.origins[0]}→{leg.destinations[0]}")
-    for note, pairs in why.items():
-        noun = "page is" if len(pairs) == 1 else "pages are"
+        missing.setdefault(why, []).append(f"{leg.origins[0]}→{leg.destinations[0]}")
+    for why, pairs in missing.items():
         err.print(
             f"[yellow]Google Flights: {len(pairs):d} of {len(asked.pages):d} airport-pair "
-            f"{noun} missing ({_safe_text(', '.join(pairs))}): {note}.[/]"
+            f"pages missing ({_safe_text(', '.join(pairs))}): {why}.[/]"
         )
 
 
@@ -7301,8 +7296,8 @@ def _gflight_search(
     rows = _merged_boards([*boards, *unmarked], currency=opts.currency or "USD")
     if whole.failed or whole.unasked:
         whole.raise_if_empty(rows)
-    totals = _PageTotals.of(boards, whole)
-    pair_totals = _PageTotals.of(paired, split)
+    totals = _page_totals(boards, whole)
+    pair_totals = _page_totals(paired, split)
     # A fare above the combined page's cap is on its pair's page, which has a cap
     # of its own, unless that page is missing.
     caps = [b.capped_at for b in paired]
@@ -7318,10 +7313,7 @@ def _gflight_search(
         capped_at=lowest_caps(*caps),
         stopped=whole.stop or split.stop,
     )
-    merged.stop_drops = max(
-        (t.stop_drops for t in (totals, pair_totals) if t.stop_drops is not None),
-        key=lambda d: d.rows,
-    )
+    merged.stop_drops = max(totals.stop_drops, pair_totals.stop_drops, key=lambda d: d.rows)
     if len(whole.pages) == 1:
         for b in boards:
             merged.insight = _restated_insight(b.insight, rows)

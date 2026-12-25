@@ -81,7 +81,7 @@ there, so only the combined page reads it.
   does not wait out a GET or a ladder's sleep.
 - A pair page that fails, for any reason, leaves the board `partial` and is
   named on stderr, one line per reason: `Google Flights: 1 of 18 airport-pair
-  page is missing (EWR→LCY): <reason>.` It never ends the search, even beside an
+  pages missing (EWR→LCY): <reason>.` It never ends the search, even beside an
   empty combined page. A pair page with no rows is an answer.
 - Insight, history, facets and top-flight marks come from the combined page,
   the one that asks the user's question; the insight's cheapest is lowered to a

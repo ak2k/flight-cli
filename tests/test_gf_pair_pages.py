@@ -100,7 +100,7 @@ def test_an_itinerary_on_both_pages_is_one_row_at_its_lower_fare(
     ("failure", "reason"),
     [
         (GfUpstreamStatusError(503), "Google Flights returned HTTP 503"),
-        (ValueError("[bad] row"), "the query failed: [bad] row"),
+        (ValueError("[bad]\x1b row"), "the query failed: [bad] row"),
     ],
     ids=["refused", "untyped"],
 )
@@ -115,7 +115,7 @@ def test_a_failed_pair_page_leaves_a_partial_board_naming_the_pair(
     result = _search(monkeypatch, google, "NYC", "LON", *_JSON)
     assert result.exit_code == 0, result.output
     assert len(json.loads(result.stdout)) == len(_PAIRS)
-    line = f"Google Flights: 1 of 18 airport-pair page is missing (EWR→LCY): {reason}."
+    line = f"Google Flights: 1 of 18 airport-pair pages missing (EWR→LCY): {reason}."
     assert line in _flat(buf.getvalue())
     assert _board(monkeypatch, google).partial
 
