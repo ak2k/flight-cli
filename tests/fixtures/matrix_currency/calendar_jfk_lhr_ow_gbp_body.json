@@ -19,7 +19,6 @@
   "sliceIndex": 0,
   "sorts": "default",
   "firstDayOfWeek": "SUNDAY",
-  "internalUser": false,
   "changeOfAirport": true,
   "checkAvailability": true,
   "maxLegsRelativeToMin": 1,
