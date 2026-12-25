@@ -2,9 +2,9 @@
 """Both Google rungs read one board for one query.
 
 Google picks what it serves by the User-Agent's token, and both rungs send plain
-`Chrome`: `HeadlessChrome` is answered with a page that holds no flights. When
-these pages were read, that token got a multi-airport search the 300 cheapest
-rows across every airport pair, and `Chrome` a curated ~75.
+`Chrome`: `HeadlessChrome` is answered with a page that holds no flights. On the
+day these pages were read, NYC-LON had 300 rows under that token and 72 under
+`Chrome`.
 
 The `rung_parity/` fixtures are the gzip'd `ds:1` of live pages, one search
 each read three ways: curl_cffi's own UA ("curated"), curl_cffi with the
@@ -168,7 +168,7 @@ def test_both_rungs_read_one_board(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Red at 0062f4c for nyc-lon alone: rung 1 sent `HeadlessChrome` and read
-    300 rows from USD488, where a plain `Chrome` reads the curated 72 from
+    300 rows from USD488, where a plain `Chrome` reads 72 from
     USD679. A single airport pair was one board under either UA, so its case is
     green there too."""
     gf_session()

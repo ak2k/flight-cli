@@ -21,9 +21,8 @@ returns with distinct flight_ids.
 
 The page URL asks for the full board (`tfu=`, see
 `links.google_flights_search_page_url`), so every row Google has for a leg is
-parsed and a top-N is the caller's trim. A multi-airport search is served a
-curated board, which can leave out the cheapest airport pair. A board of 300
-rows stopped at Google's cap, and says so (`_ROW_CAP`, `Board.capped_at`).
+parsed and a top-N is the caller's trim. A board of 300 rows stopped at Google's
+cap, and says so (`_ROW_CAP`, `Board.capped_at`).
 
 That page has two transports (`GfTransport`, `_one_call_laddered`): rung 1 is
 the curl_cffi GET below, rung 2 is a real Chrome navigating the same URL
@@ -633,9 +632,9 @@ _DS_FLIGHTS_KEY = "ds:1"
 # that order because page order is what breaks a tie between equal fares once a
 # board is ordered by price (`fare_key`).
 _DS_ROW_BLOCKS = (2, 3)
-# The most rows one page has been seen to serve across both blocks: seven
-# NYC-LON pages stopped there, at the cheapest 300, 5 + 295 each (measured
-# 2026-10-05). The curated board a plain `Chrome` token gets is far shorter.
+# The most rows one page serves across both blocks: a multi-airport board stops
+# there, at its cheapest 300 (measured 2026-10-05 on seven NYC-LON pages, 5 +
+# 295 each, and 2026-12-25 on MIA,FLL-NYC).
 _ROW_CAP = 300
 _SHAPE_ERROR_SAMPLE_REASONS = 3
 # What "this data is not a decodable flight row" means, in ONE place. The probe
@@ -1836,11 +1835,9 @@ def _is_transport_failure(e: BaseException) -> bool:
 
 # Google picks what it serves by this token. `HeadlessChrome` gets a page whose
 # `ds:1` holds no flights (0 of 4 reads carried a board, against 4 of 4 under
-# `Chrome`, measured 2026-12-25 on JFK-LAX). `Chrome` gets a multi-airport
-# search a curated board, under 100 rows, that can leave the cheapest pair's
-# fare out. Rung 2 sends the plain token too, so both read one board. This is
-# curl_cffi's own `chrome` UA; a test pins its version to curl_cffi's default
-# Chrome profile.
+# `Chrome`, measured 2026-12-25 on JFK-LAX). Rung 2 sends the plain token too,
+# so both read one board. This is curl_cffi's own `chrome` UA; a test pins its
+# version to curl_cffi's default Chrome profile.
 _SEARCH_PAGE_UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
