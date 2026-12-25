@@ -38,7 +38,7 @@ fails.
 | `upstream` | yes | `GfUpstreamStatusError`, HTTP 5xx (after Matrix's three attempts) |
 | `brownout` | yes | a Matrix timeout (no connection within the 10 s, or no answer within the 180 s, a search waits on each attempt), a `solutionList` with no solution, a `MatrixApiError` of kind `INTERNAL` / `UNAVAILABLE` / `DEADLINE_EXCEEDED` or an internal-error message |
 | `shape` | no | `GfPageShapeError`, `GfPinIgnoredError`, an empty Google board on the probe leg, a Matrix body that is not a JSON object, without `solutionList`, with a `solutionList` that is not an object, or one its parser rejects (`MatrixShapeError`), solutions with no price or flight, an SPA page (2xx) without the bundle or the key, a PointsPath pricing-info answer that does not parse or has no `pricingInfos` |
-| `rejected` | no | any other `MatrixApiError` |
+| `rejected` | no | any other `MatrixApiError`; `GfResultsWithheldError`, Google's page served without results |
 | `consent` | no | `GfConsentError` |
 | `auth` | no | Matrix refusing the key twice, `PPAuthError` (a Supabase 429 or 5xx on the token refresh is `throttled` or `upstream`), HTTP 401/403 from a provider |
 | `config` | no | a local setting: unparseable config, an rps that is not a number of at least 5.6e-309 (a boolean included), malformed `FLIGHT_API_KEY`, an unopenable cache, an unreadable jar, a stored PointsPath or seats.aero credential file that cannot be read, `FLIGHT_CLI_GF_BROWSER_BIN` naming no executable file |
@@ -69,7 +69,9 @@ A dead Matrix key is `auth`, never `unreachable`, so it can never exit 75.
   `{id, status, detail, cause, retryable, seconds}` in the order above.
 - Exit 75: re-run later; alert only when the same check fails across runs.
 - Exit 1: read the failing check's `cause`. `shape` means a parser needs
-  re-deriving (Google's page or Matrix's response moved); `auth` and `config`
+  re-deriving (Google's page or Matrix's response moved); `rejected` on a
+  Google check means Google declined the request, not that the parser broke (see
+  [gf_page_refusals_and_ds1.md](gf_page_refusals_and_ds1.md)); `auth` and `config`
   are the user's to fix.
 - A Matrix that never answers holds `matrix-search` about 6 minutes, as long
   as a search waits: two 180 s attempts under the 240 s retry budget. The

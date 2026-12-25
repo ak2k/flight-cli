@@ -93,6 +93,7 @@ from ._gf_errors import (
     GfConsentError,
     GfPageShapeError,
     GfPinIgnoredError,
+    GfResultsWithheldError,
     GfSearchServerError,
     GfTfsUnsupportedError,
     GfThrottledError,
@@ -7805,6 +7806,12 @@ def _gf_refusal(  # noqa: PLR0911, PLR0912 — one return per refusal type; see 
                 f"Google Flights answered with a server error (status {code})",
                 f"[yellow]Google Flights answered with a server error (status {code}).[/] "
                 f"Retry later, or {remedy}.",
+            )
+        case GfResultsWithheldError():
+            return _GfRefusal(
+                "Google Flights served the page without results",
+                "[yellow]Google Flights served the page without results[/], which says "
+                f"nothing about the route. {remedy_opening}.",
             )
         case GfPageShapeError():
             return _GfRefusal(

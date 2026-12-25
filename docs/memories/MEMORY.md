@@ -84,7 +84,8 @@ go into detail and are loaded on demand.
 - [gf_page_refusals_and_ds1.md](gf_page_refusals_and_ds1.md) — The typed
   `_gf_errors` refusals (throttle by redirect, in place or 429; consent, and
   the SOCS cookie both rungs seed against it; page shape; upstream status;
-  Google's server error in `ds:1` and its paused re-read; browser
+  Google's server error in `ds:1` and its paused re-read; the two-entry stub
+  of a page without results; browser
   unavailable), which `ds:1` blob a page
   carrying several serves, the measured row placements at `[2]`/`[3]`, and the
   positive scan that tells a flight-less board from a moved layout. Read

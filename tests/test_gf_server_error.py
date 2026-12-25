@@ -29,6 +29,7 @@ from flight_cli._gf_common import PageFetch
 from flight_cli._gf_errors import (
     GfBackendError,
     GfPageShapeError,
+    GfResultsWithheldError,
     GfSearchServerError,
     GfThrottledError,
 )
@@ -224,6 +225,59 @@ def test_a_page_without_results_is_not_a_shape_change() -> None:
     with pytest.raises(GfBackendError) as caught:
         gfid._rows_from_ds1(_STUB)
     assert not isinstance(caught.value, GfPageShapeError)
+    assert type(caught.value) is GfResultsWithheldError
+    assert "without results" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        [],
+        [None, None],
+        _STUB[:1],
+        [*_STUB, None],
+        [[None, None, 0, None], _STUB[1]],
+        [[], _STUB[1]],
+        ["<token>", _STUB[1]],
+        [_STUB[0], None],
+        [_STUB[0], "x"],
+    ],
+    ids=repr,
+)
+def test_any_other_short_payload_is_a_shape_change(payload: list[Any]) -> None:
+    with pytest.raises(GfPageShapeError, match="too few to hold a board"):
+        gfid._rows_from_ds1(payload)
+
+
+def test_a_stub_beside_a_board_does_not_hide_it() -> None:
+    html = _page(json.dumps(_STUB)) + _page(_ds1("ds1_jfk_lax_3rows.json"))
+    assert len(_read(html)) == 3
+
+
+def test_the_price_graph_does_not_refuse_on_a_page_without_results() -> None:
+    """The graph is its own request, as it is beside a server error."""
+    _gf_calgraph._refuse_a_wall(PageFetch(_page(json.dumps(_STUB)), _URL, 200))
+
+
+def test_a_page_without_results_is_read_once_on_either_rung(
+    gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = _page(json.dumps(_STUB))
+    fake = gf_session(page)
+    with pytest.raises(GfResultsWithheldError):
+        gfid._one_call_laddered(_one_way_filters(), gfid.HTTP_TRANSPORT)
+    chrome = _chrome(monkeypatch, page)
+    with pytest.raises(GfResultsWithheldError):
+        gfid._one_call_laddered(_one_way_filters(), gfid.GfTransport(mode="browser"))
+    assert (len(fake.gets), chrome.navigations) == (1, 1)
+
+
+def test_doctor_reads_a_page_without_results_as_rejected() -> None:
+    """Not retryable, since a later read of the URL returned the same page, and
+    not "shape", since the parser is working."""
+    error = GfResultsWithheldError("Google Flights served the search page without results")
+    assert _doctor._classify(error) == ("rejected", str(error))
+    assert "rejected" not in _doctor.RETRYABLE
 
 
 # ───────────────────────── the page is read again ─────────────────────────
@@ -536,3 +590,28 @@ def test_google_alone_refuses_naming_the_server_error(
         "Google Flights answered with a server error (status 13). Retry later, or use "
         "--backend matrix."
     ]
+
+
+def test_google_alone_refuses_naming_the_page_without_results(
+    gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Red at 0062f4c, which refused as "Google Flights' page shape changed"."""
+    argv = [*_NYC_LON, "--backend", "gflight", "--fast"]
+    result = _run(argv, _page(json.dumps(_STUB)), gf_session, monkeypatch)
+    assert result.exit_code == 1, result.output
+    assert _lines(result.stderr) == [
+        "Google Flights served the page without results, which says nothing about the route. "
+        "Use --backend matrix."
+    ]
+
+
+def test_the_default_search_names_the_page_without_results_beside_matrix(
+    gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Red at 0062f4c on the note, which said "page shape changed"."""
+    result = _run(_NYC_LON, _page(json.dumps(_STUB)), gf_session, monkeypatch)
+    assert result.exit_code == 0, result.output
+    assert "Google Flights served the page without results — showing Matrix only." in _lines(
+        result.stdout
+    )
+    assert "page shape" not in result.output

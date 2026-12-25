@@ -31,7 +31,7 @@ from a moved layout. Read before touching `_gf_errors.py`,
   stopped working (or the best-effort seed failed; it logs at debug), not that
   the host is in the EU.
 - `GfPageShapeError` — no readable `ds:1`; or a payload too short to reach
-  `[3]`; or a value at `[2]`/`[3]` that is neither absent nor row-shaped; or
+  `[3]` that is not the stub below; or a value at `[2]`/`[3]` that is neither absent nor row-shaped; or
   rows found outside `[2]`/`[3]` with none served; or rows present and none
   parsed (with sampled reasons).
 - `GfUpstreamStatusError` — a non-2xx that is not a throttle. Typed apart from
@@ -42,6 +42,9 @@ from a moved layout. Read before touching `_gf_errors.py`,
   place of a board, with the error's `code`. Typed apart from
   `GfPageShapeError` for the same reason: the page has not changed shape. See
   "A server error in place of the board" below.
+- `GfResultsWithheldError` — a 200 whose `ds:1` is a two-entry stub in place of
+  a board. Typed apart from `GfPageShapeError` for the same reason. See "A page
+  without results" below.
 - `GfBrowserUnavailableError` — rung 2 could not produce bytes at all: no
   patchright, no Chrome, a profile another `flight` holds, a dead navigation.
   Never a statement about the route. Its `remedy` is a separate attribute that
@@ -83,6 +86,19 @@ spent it has its error read again at once, three reads, then refused. Rung 2
 navigates it once more at once, as it does a page with no `ds:1`. The refusal names the error and its code ("Google Flights
 answered with a server error (status 13)") on every rendering, and the
 fallback to Matrix is otherwise the one a re-shaped page gets.
+
+**A page without results.** When Google declines a search it can answer HTTP 200
+with a whole `ds:1` of two entries, captured 2026-12-25 (token redacted) and the
+same shape on every failing load that was dumped:
+`[[null,null,0,"<token>"],[[8,null,null,null,null,null,null,null,[null,null,null,null,null,null,null,[8,9,10,11,12]]]]]`.
+A served board has had 27 or more entries. `_is_a_withheld_board` matches two
+entries, `[0]` a list ending in a string and `[1]` a list; any other short
+payload stays a shape error. The page is not read again, on either rung: four
+spaced reads of one URL all returned the stub. The search is refused as "Google
+Flights served the page without results", `auto` falls back to Matrix, and
+`flight doctor` reports `rejected`. The cause that day was the `HeadlessChrome`
+User-Agent token (see [gf_browser_rung.md](gf_browser_rung.md)), so look first
+at what the request says about the client, not at the parser.
 
 **A page may carry more than one `ds:1` blob**, and this one hydrates in stages,
 so `_extract_ds1` decodes them ALL and serves the one carrying the most rows at
@@ -156,7 +172,8 @@ index for a block whose leading rows actually parse as flight rows:
   `GfPageShapeError`
 - rows found outside `[2]`/`[3]` **with rows also served** → the served rows,
   and a `log.warning` naming the indices
-- a payload too short to reach `[3]`, or a value at `[2]`/`[3]` that is neither
+- the two-entry stub → `GfResultsWithheldError`
+- any other payload too short to reach `[3]`, or a value at `[2]`/`[3]` that is neither
   absent nor row-shaped → `GfPageShapeError`
 
 `None` and a bare `[]` both count as ABSENT at `[2]`/`[3]`: neither carries rows
