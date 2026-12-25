@@ -8,23 +8,34 @@ asks for, so a pair page can hold a row the combined page lacks."""
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+import signal
+import threading
+import time
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any
 
-from flight_cli._metro import METRO_MEMBERS
+import pytest
+
+from conftest import capture_err
+from flight_cli import _gf_browser as gfb
+from flight_cli import _gflight_ids as gfid
+from flight_cli import cli
+from flight_cli._gf_errors import GfThrottledError, GfUpstreamStatusError
+from flight_cli._metro import GF_PAIR_WORKERS, MAX_GF_PAIR_PAGES, METRO_MEMBERS, gf_leg_pairs
+from flight_cli.domain import Leg, SearchOptions
 from test_gf_chunked_search import (
     _DEP,
     Page,
+    _flat,
     _Google,
-    _no_backoff,  # pyright: ignore[reportUnusedImport] - autouse fixture
+    _no_backoff,  # noqa: F401  # pyright: ignore[reportUnusedImport] - autouse fixture
     _numbers,
     _row,
     _search,
 )
 
 if TYPE_CHECKING:
-    import pytest
-
-    from flight_cli import _gflight_ids as gfid
+    from flight_cli._gf_common import GfTransportMode
 
 _NYC, _LON = METRO_MEMBERS["NYC"], METRO_MEMBERS["LON"]
 _PAIRS = [(o, d) for o in _NYC for d in _LON]
@@ -38,3 +49,275 @@ def test_an_itinerary_only_its_pair_page_holds_is_listed(monkeypatch: pytest.Mon
     result = _search(monkeypatch, _Google(_PAIRS, added=extra), "NYC", "LON", *_JSON)
     assert result.exit_code == 0, result.output
     assert 999 in _numbers(json.loads(result.stdout))
+
+
+_WHOLE: Page = (_NYC, _LON)
+
+
+def _pair(o: str, d: str) -> Page:
+    return ((o,), (d,))
+
+
+def _board(
+    monkeypatch: pytest.MonkeyPatch, call: object, mode: GfTransportMode = "http", **kw: Any
+) -> gfid.Board[Any]:
+    """The board the one-page search path holds for NYC-LON."""
+    monkeypatch.setattr(gfid, "_one_call", call)
+    leg = Leg(origins=_NYC, destinations=_LON, date=_DEP)
+    with gfid.search_escalation():
+        board = cli._gflight_search((leg,), SearchOptions(), 10, mode, **kw)
+    assert isinstance(board, gfid.Board)
+    return board
+
+
+def test_an_itinerary_on_both_pages_is_one_row_at_its_lower_fare(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def extra(page: Page) -> list[gfid.GFlightWithId]:
+        dear, cheap = (300.0, 250.0) if page == _WHOLE else (250.0, 300.0)
+        return (
+            [_row(998, _DEP, "JFK", "LHR", dear), _row(999, _DEP, "JFK", "LHR", cheap)]
+            if page in (_WHOLE, _pair("JFK", "LHR"))
+            else []
+        )
+
+    google = _Google(_PAIRS, added=extra)
+    result = _search(monkeypatch, google, "NYC", "LON", *_JSON)
+    assert result.exit_code == 0, result.output
+    doc = json.loads(result.stdout)
+    assert len(doc) == len(_PAIRS) + 2
+    assert [r["price"] for r in doc if r["legs"][0]["flight_number"] in {"998", "999"}] == [
+        250,
+        250,
+    ]
+    # The combined page first, then each pair once; one Cheapest tab, the combined page's.
+    assert google.calls[0] == (_WHOLE, None)
+    assert sorted(p for p, _ in google.calls[1:]) == sorted(_pair(o, d) for o, d in _PAIRS)
+    assert google.cheapest == [_WHOLE]
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        (GfUpstreamStatusError(503), "Google Flights returned HTTP 503"),
+        (ValueError("[bad] row"), "the query failed: [bad] row"),
+    ],
+    ids=["refused", "untyped"],
+)
+def test_a_failed_pair_page_leaves_a_partial_board_naming_the_pair(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception, reason: str
+) -> None:
+    def refuse(page: Page) -> Exception | None:
+        return failure if page == _pair("EWR", "LCY") else None
+
+    buf = capture_err(monkeypatch)
+    google = _Google(_PAIRS, refuse=refuse)
+    result = _search(monkeypatch, google, "NYC", "LON", *_JSON)
+    assert result.exit_code == 0, result.output
+    assert len(json.loads(result.stdout)) == len(_PAIRS)
+    line = f"Google Flights: 1 of 18 airport-pair page is missing (EWR→LCY): {reason}."
+    assert line in _flat(buf.getvalue())
+    assert _board(monkeypatch, google).partial
+
+
+def test_a_failed_pair_page_beside_an_empty_board_is_no_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    refuse = {_pair("EWR", "LCY"): GfUpstreamStatusError(503)}.get
+    board = _board(monkeypatch, _Google([], refuse=refuse))
+    assert board == []
+    assert board.partial
+
+
+def test_a_pair_with_no_flights_is_not_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    buf = capture_err(monkeypatch)
+    board = _board(monkeypatch, _Google(_PAIRS[:4]))
+    assert len(board) == 4
+    assert not board.partial
+    assert buf.getvalue() == ""
+
+
+@pytest.mark.parametrize(
+    ("origins", "destinations", "ret", "reads"),
+    [
+        (("JFK", "LGA", "EWR", "BOS"), ("LHR", "LGW", "STN", "LTN", "LCY"), False, 1),
+        (("JFK", "EWR"), ("LHR",), False, 3),
+        (("JFK",), ("LHR",), False, 1),
+        (("JFK", "EWR"), ("LHR",), True, 3),  # the outbound page and its two pins
+    ],
+    ids=["20-pairs", "2-pairs", "1-pair", "round-trip"],
+)
+def test_only_a_one_way_of_2_to_18_pairs_reads_pair_pages(
+    monkeypatch: pytest.MonkeyPatch,
+    origins: tuple[str, ...],
+    destinations: tuple[str, ...],
+    ret: bool,
+    reads: int,
+) -> None:
+    google = _Google([(o, d) for o in origins for d in destinations])
+    result = _search(
+        monkeypatch, google, ",".join(origins), ",".join(destinations), *_JSON, ret=ret
+    )
+    assert result.exit_code == 0, result.output
+    assert len(google.calls) == reads
+    assert ret == (_pair("JFK", "LHR") not in google.pages() and len(origins) == 2)
+
+
+def test_eight_pair_pages_are_read_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    google = _Google(_PAIRS)
+    lock = threading.Lock()
+    full = threading.Event()
+    now = most = 0
+
+    def call(filters: Any, **kw: Any) -> gfid.Board[gfid.GFlightWithId]:
+        nonlocal now, most
+        if len(filters.flight_segments[0].departure_airport) == 1:
+            with lock:
+                now += 1
+                most = max(most, now)
+                if now == GF_PAIR_WORKERS:
+                    full.set()
+            full.wait(5)
+            with lock:
+                now -= 1
+        return google(filters, **kw)
+
+    assert len(_board(monkeypatch, call)) == len(_PAIRS)
+    assert most == GF_PAIR_WORKERS == 8
+
+
+def test_a_throttle_costs_the_pair_pages_one_shared_ladder(monkeypatch: pytest.MonkeyPatch) -> None:
+    google = _Google(
+        _PAIRS, refuse=lambda page: None if page == _WHOLE else GfThrottledError("rate-limited")
+    )
+    buf = capture_err(monkeypatch)
+    board = _board(monkeypatch, google)
+    assert len(board) == len(_PAIRS)
+    assert board.partial
+    assert isinstance(board.stopped, GfThrottledError)
+    assert len(google.calls) <= 1 + 5 + (GF_PAIR_WORKERS - 1)
+    printed = _flat(buf.getvalue())
+    assert "Google Flights rate-limited." in printed
+    assert "not asked after another page stopped the search." in printed
+    named = [f"{o}→{d}" for o, d in _PAIRS if f"{o}→{d}" in printed]
+    assert len(named) == len(_PAIRS)
+
+
+def test_a_throttle_on_the_combined_page_ends_the_search_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    google = _Google(_PAIRS, refuse=lambda _page: GfThrottledError("rate-limited"))
+    buf = capture_err(monkeypatch)
+    result = _search(monkeypatch, google, "NYC", "LON", *_JSON, "--gf-transport", "http")
+    assert result.exit_code == 1
+    assert [p for p, _ in google.calls] == [_WHOLE] * 5
+    assert "airport-pair" not in buf.getvalue()
+
+
+def test_a_refused_combined_page_is_named_and_the_pairs_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    refuse = {_WHOLE: GfUpstreamStatusError(503)}.get
+    buf = capture_err(monkeypatch)
+    board = _board(monkeypatch, _Google(_PAIRS, refuse=refuse))
+    assert len(board) == len(_PAIRS)
+    assert board.partial
+    assert "Google Flights page 1 of 1" in _flat(buf.getvalue())
+
+
+@pytest.mark.parametrize("mode", ["auto", "browser"])
+def test_chrome_reads_the_pair_pages_one_at_a_time_on_one_session(
+    monkeypatch: pytest.MonkeyPatch, mode: GfTransportMode
+) -> None:
+    """`auto` reaches Chrome through a throttle on the pair pages alone."""
+    thin = _Google(
+        _PAIRS, refuse=lambda page: None if page == _WHOLE else GfThrottledError("rate-limited")
+    )
+    chrome = _Google(_PAIRS)
+    sessions: set[int] = set()
+
+    def browser(filters: Any, *, headed: bool, **kw: Any) -> gfid.Board[gfid.GFlightWithId]:
+        sessions.add(id(gfb.session(headed=headed)))
+        assert threading.current_thread() is threading.main_thread()
+        return chrome(filters, **kw)
+
+    monkeypatch.setattr(gfid, "_one_call_browser", browser)
+    board = _board(monkeypatch, thin, mode)
+    assert not board.partial
+    assert board.stopped is None
+    assert len(sessions) == 1
+    asked = [p for p, _ in chrome.calls]
+    whole = [_WHOLE] if mode == "browser" else []
+    assert asked == [*whole, *(_pair(o, d) for o, d in _PAIRS)]
+
+
+def test_what_describes_the_search_comes_from_the_combined_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each page here is at the row cap, marks its rows as top flights, and
+    drops and leaves unread one row."""
+    google = _Google(_PAIRS, fare=lambda i: 200.0 + i)
+
+    def call(filters: Any, **kw: Any) -> gfid.Board[gfid.GFlightWithId]:
+        rows = google(filters, **kw)
+        whole = len(filters.flight_segments[0].departure_airport) > 1
+        if not whole:
+            rows = gfid.Board([replace(r, top_flight=True) for r in rows])
+            rows = gfid.Board([*rows, _row(999, _DEP, "EWR", "LCY", 90.0)])
+        low = 150.0 if whole else 50.0
+        return gfid.Board(
+            rows,
+            insight=gfid.PriceInsight(200.0, low, 400.0, "USD"),
+            unread=1,
+            capped_at={"USD": 210.0 if whole else 700.0},
+        )
+
+    board = _board(monkeypatch, call)
+    assert board.insight == gfid.PriceInsight(90.0, 150.0, 400.0, "USD")
+    assert not any(r.top_flight for r in board)
+    assert board.capped_at == {"USD": 700.0}
+    assert board.unread == len(_PAIRS)
+
+
+def test_a_missing_pair_page_keeps_the_combined_pages_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    google = _Google(_PAIRS, refuse={_pair("EWR", "LCY"): GfUpstreamStatusError(503)}.get)
+
+    def call(filters: Any, **kw: Any) -> gfid.Board[gfid.GFlightWithId]:
+        return gfid.Board(google(filters, **kw), capped_at={"USD": 210.0})
+
+    assert _board(monkeypatch, call).capped_at == {"USD": 210.0}
+
+
+def test_a_ctrl_c_does_not_wait_for_the_pages_in_flight() -> None:
+    held = threading.Event()
+    asked: list[int] = []
+
+    def work(i: int) -> None:
+        asked.append(i)
+        signal.pthread_kill(threading.main_thread().ident or 0, signal.SIGINT)
+        held.wait(30)
+
+    began = time.monotonic()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            cli._on_threads(work, 5, workers=1)
+        assert time.monotonic() - began < 10
+    finally:
+        held.set()
+    assert asked == [0]
+
+
+@pytest.mark.parametrize(
+    ("origins", "destinations", "count"),
+    [
+        (["NYC"], ["LON"], MAX_GF_PAIR_PAGES),
+        (["JFK"], ["LHR"], 0),
+        (["JFK", "EWR"], ["LHR"], 2),
+        (["NYC", "BOS"], ["LON"], 0),
+        (["JFK", "EWR"], ["EWR", "LHR"], 0),
+    ],
+)
+def test_the_pairs_a_leg_is_asked_as(
+    origins: list[str], destinations: list[str], count: int
+) -> None:
+    assert len(gf_leg_pairs(origins, destinations)) == count

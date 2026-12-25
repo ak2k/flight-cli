@@ -17,6 +17,7 @@ Commands:
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import importlib.metadata
 import json
 import math
@@ -24,7 +25,8 @@ import os
 import re
 import shlex
 import sys
-from dataclasses import asdict, replace
+import threading
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from functools import partial, wraps
@@ -101,9 +103,11 @@ from ._gf_errors import (
     GfUpstreamStatusError,
 )
 from ._metro import (
+    GF_PAIR_WORKERS,
     MAX_GF_LEG_AIRPORTS,
     expand_airports,
     gf_leg_pages,
+    gf_leg_pairs,
     gf_leg_refusal,
     gf_pages_refusal,
 )
@@ -6574,8 +6578,8 @@ def _note_row_cap(
     `cabin` labels a cabin's.
 
     A plain line, not a narrowing, so the envelope carries it as a note and
-    `complete` keeps its meaning: every fare at or below the cap is on the
-    board."""
+    `complete` keeps its meaning. It says only what the cap cut: a page for
+    several airports can also leave out a fare below it (`_gflight_search`)."""
     from ._gflight_ids import (  # noqa: PLC0415 — fli, ~95 ms
         _ROW_CAP,  # pyright: ignore[reportPrivateUsage] — the cap `capped_at` was read against
         lowest_caps,
@@ -6723,6 +6727,17 @@ class _PageAsk:
     def _stopped(self, i: int, e: GfBackendError) -> None:
         self.stopped_at = i
         self.stop = e
+
+    def reopen(self) -> list[int]:
+        """Lift a throttle's stop, and return the pages it left unserved for the
+        caller to ask again on another rung."""
+        again = {i for i, e in self.failed.items() if isinstance(e, GfThrottledError)}
+        for i in again:
+            del self.failed[i]
+        again |= self.unasked
+        self.unasked.clear()
+        self.stopped_at = self.stop = None
+        return sorted(again)
 
     def tab_refusal(self, tabs: dict[int, GfBackendError]) -> GfBackendError | None:
         """The refusal the one tab line says, of the pages' refused tabs `tabs`:
@@ -7070,6 +7085,265 @@ def _gflight_pages(  # noqa: PLR0915 — one pass over the pages, an arm per way
     merged.page_histories = tuple(h for _, h, _ in answered if h is not None)
     merged.page_facets = tuple(f for _, _, f in answered if f is not None)
     return merged
+
+
+@dataclass
+class _PageTotals:
+    """What a set of one-way pages counted beside their rows, summed."""
+
+    dropped: int = 0
+    unread: int = 0
+    stop_drops: StopDrops | None = None
+
+    @classmethod
+    def of(cls, boards: Iterable[Board[Any]], asked: _PageAsk) -> _PageTotals:
+        from ._gf_postfilter import StopDrops  # noqa: PLC0415 — GF-only
+        from ._gflight_ids import (  # noqa: PLC0415 — fli, ~95 ms
+            _PageUnreadError,  # pyright: ignore[reportPrivateUsage] — the refusal that counts rows
+        )
+
+        drops = StopDrops()
+        total = cls(stop_drops=drops)
+        for board in boards:
+            total.dropped += board.dropped
+            total.unread += board.unread
+            _add_stop_drops(drops, board.stop_drops)
+        total.unread += sum(
+            e.unread for e in asked.failed.values() if isinstance(e, _PageUnreadError)
+        )
+        return total
+
+
+def _on_threads(work: Callable[[int], object], count: int, *, workers: int) -> None:
+    """Run `work(0)` to `work(count - 1)`, `workers` at a time, each thread under
+    a copy of the caller's context, so all of them share its throttle ladder and
+    its search.
+
+    Daemon threads, waited for on an event: a Ctrl-C ends the wait at once, and
+    the process then exits without joining a thread that is in a GET or asleep
+    between two rungs of the ladder. The first exception a `work` raises ends the
+    run and is raised here."""
+    todo = iter(range(count))
+    lock = threading.Lock()
+    done = threading.Event()
+    raised: list[BaseException] = []
+    running = min(workers, count)
+
+    def run() -> None:
+        nonlocal running
+        try:
+            while not done.is_set():
+                with lock:
+                    i = next(todo, None)
+                if i is None:
+                    break
+                work(i)
+        except BaseException as e:  # noqa: BLE001 — raised again on the caller's thread
+            raised.append(e)
+            done.set()
+        with lock:
+            running -= 1
+            if not running:
+                done.set()
+
+    try:
+        for _ in range(running):
+            threading.Thread(
+                target=contextvars.copy_context().run, args=(run,), daemon=True
+            ).start()
+        done.wait()
+    finally:
+        done.set()
+    if raised:
+        raise raised[0]
+
+
+def _pair_board(
+    page: tuple[Leg, ...], opts: SearchOptions, top_n: int, gf_mode: GfTransportMode, headed: bool
+) -> Board[Any]:
+    """One airport pair's page. Any failure is typed, because a pair's page adds
+    to an answer the combined page already gave and may not end the search."""
+    try:
+        return _page_board(page, opts, top_n, gf_mode, headed)
+    except (GfBackendError, typer.Exit, typer.Abort):
+        raise
+    except Exception as e:
+        raise GfBackendError(str(e) or type(e).__name__) from e
+
+
+def _ask_pairs(
+    asked: _PageAsk, read: Callable[[tuple[Leg, ...], GfTransportMode], Board[Any]]
+) -> list[Board[Any]]:
+    """Every pair page's board, in pair order, those that failed left on `asked`.
+
+    `GF_PAIR_WORKERS` pages at once on rung 1, sharing one throttle ladder. On
+    Chrome one at a time on this thread, since a session belongs to its thread
+    and two cannot hold the profile. On `auto` a throttle the shared ladder
+    could not clear moves the pages it left to Chrome, as it moves any other
+    page."""
+    from ._gflight_ids import escalate, escalated, shared_throttle_ladder  # noqa: PLC0415 — fli
+
+    boards: dict[int, Board[Any]] = {}
+
+    def ask(i: int, mode: GfTransportMode) -> None:
+        if (board := asked.ask(i, partial(read, asked.pages[i], mode))) is not None:
+            boards[i] = board
+
+    left: Iterable[int] = range(len(asked.pages))
+    if asked.gf_mode != TRANSPORT_BROWSER and not escalated():
+        with shared_throttle_ladder():
+            _on_threads(lambda i: ask(i, TRANSPORT_HTTP), len(asked.pages), workers=GF_PAIR_WORKERS)
+        left = ()
+        if asked.gf_mode != TRANSPORT_HTTP and isinstance(asked.stop, GfThrottledError):
+            escalate()
+            left = asked.reopen()
+    for i in left:
+        ask(i, asked.gf_mode)
+    return [boards[i] for i in sorted(boards)]
+
+
+def _report_pairs(asked: _PageAsk) -> None:
+    """One stderr line per reason a pair page is missing, naming its pairs."""
+    why: dict[str, list[str]] = {}
+    for i in sorted({*asked.failed, *asked.unasked}):
+        e = asked.failed.get(i)
+        if e is None:
+            note = "not asked after another page stopped the search"
+        elif type(e) is GfBackendError and e.__cause__ is not None:
+            note = f"the query failed: {_safe_text(e)}"
+        else:
+            rung = _rung_reached(asked.gf_mode)
+            note = _gf_refusal(e, transport=rung, bags=asked.bags).note.removesuffix(".")
+        leg = asked.pages[i][0]
+        why.setdefault(note, []).append(f"{leg.origins[0]}→{leg.destinations[0]}")
+    for note, pairs in why.items():
+        noun = "page is" if len(pairs) == 1 else "pages are"
+        err.print(
+            f"[yellow]Google Flights: {len(pairs):d} of {len(asked.pages):d} airport-pair "
+            f"{noun} missing ({_safe_text(', '.join(pairs))}): {note}.[/]"
+        )
+
+
+def _without_top_marks(r: Any) -> Any:
+    """One-way row `r` with no top-flight mark on any of its listings."""
+    others = tuple(replace(o, top_flight=False) for o in r.others)
+    return replace(r, top_flight=False, others=others)
+
+
+def _gflight_search(
+    legs: tuple[Leg, ...],
+    opts: SearchOptions,
+    top_n: int,
+    gf_mode: GfTransportMode = TRANSPORT_HTTP,
+    gf_headed: bool = False,
+    *,
+    separate_tickets: SeparateTickets = "off",
+) -> list[Any]:
+    """`_gflight_results`, and on a one-way leg of 2 to `MAX_GF_PAIR_PAGES`
+    airport pairs also one page per pair, merged with it (`_merged_boards`).
+
+    Google's page for several airports leaves out itineraries and prices some
+    higher than a pair's own page does, and lists a few the pair pages do not, so
+    both are read. The combined page, or pages where the leg needs more than one,
+    is asked first and fails as it does without the pairs when it meets a stop.
+    A pair page that fails is named on stderr and leaves the board `partial`.
+
+    What describes the search as asked comes from the combined page alone: the
+    price insight, history and facets, the top-flight marks and the Cheapest
+    tab. A row on both kinds of page is counted on both, so `dropped`, `unread`
+    and `stop_drops` are the larger of the two totals, not their sum."""
+    pairs = gf_leg_pairs(legs[0].origins, legs[0].destinations) if len(legs) == 1 else ()
+    if not pairs:
+        return _gflight_results(
+            legs, opts, top_n, gf_mode, gf_headed, separate_tickets=separate_tickets
+        )
+    from ._gflight_ids import Board, lowest_caps  # noqa: PLC0415 — fli, ~95 ms
+
+    bags = opts.bags is not None
+    whole = _PageAsk(_gf_pages(legs), gf_mode=gf_mode, bags=bags)
+    split = _PageAsk(
+        [(legs[0].model_copy(update={"origins": o, "destinations": d}),) for o, d in pairs],
+        gf_mode=gf_mode,
+        bags=bags,
+    )
+    combined: dict[int, Board[Any]] = {}
+    paired: list[Board[Any]] = []
+    with _browser_scope(gf_mode):
+        for i, page in enumerate(whole.pages):
+            board = whole.ask(
+                i,
+                partial(
+                    _page_board,
+                    page,
+                    opts,
+                    top_n,
+                    gf_mode,
+                    gf_headed,
+                    separate_tickets=separate_tickets,
+                ),
+            )
+            if board is not None:
+                combined[i] = board
+        if whole.stop is None:
+            paired = _ask_pairs(
+                split, lambda page, mode: _pair_board(page, opts, top_n, mode, gf_headed)
+            )
+        else:
+            split.unasked.update(range(len(pairs)))
+    if not combined and not paired:
+        whole.raise_if_empty([])
+    boards = list(combined.values())
+    tabs = {i: b.separate_failed for i, b in combined.items() if b.separate_failed is not None}
+    separate_failed = whole.tab_refusal(tabs)
+    whole.report()
+    _report_pairs(split)
+    unmarked = [Board([_without_top_marks(r) for r in b]) for b in paired]
+    rows = _merged_boards([*boards, *unmarked], currency=opts.currency or "USD")
+    if whole.failed or whole.unasked:
+        whole.raise_if_empty(rows)
+    totals = _PageTotals.of(boards, whole)
+    pair_totals = _PageTotals.of(paired, split)
+    # A fare above the combined page's cap is on its pair's page, which has a cap
+    # of its own, unless that page is missing.
+    caps = [b.capped_at for b in paired]
+    whole_pairs = not (split.failed or split.unasked)
+    caps += [b.separate_capped_at if whole_pairs else b.capped_at for b in boards]
+    merged = Board(
+        rows,
+        dropped=max(totals.dropped, pair_totals.dropped),
+        partial=bool(whole.failed or whole.unasked) or not whole_pairs,
+        unread=max(totals.unread, pair_totals.unread),
+        separate_hidden=sum(b.separate_hidden for b in boards),
+        separate_failed=separate_failed,
+        capped_at=lowest_caps(*caps),
+        stopped=whole.stop or split.stop,
+    )
+    merged.stop_drops = max(
+        (t.stop_drops for t in (totals, pair_totals) if t.stop_drops is not None),
+        key=lambda d: d.rows,
+    )
+    if len(whole.pages) == 1:
+        for b in boards:
+            merged.insight = _restated_insight(b.insight, rows)
+            merged.history, merged.facets = b.history, b.facets
+    else:
+        merged.page_insights = tuple(b.insight for b in boards if b.insight is not None)
+        merged.page_histories = tuple(b.history for b in boards if b.history is not None)
+        merged.page_facets = tuple(b.facets for b in boards if b.facets is not None)
+    return merged
+
+
+def _restated_insight(insight: PriceInsight | None, rows: Iterable[Any]) -> PriceInsight | None:
+    """`insight` with its cheapest lowered to the cheapest of one-way `rows` in
+    its currency, since a pair page can undercut the page it was read from."""
+    if insight is None:
+        return None
+    fares = (
+        r.flight.price
+        for r in rows
+        if r.flight.price is not None and r.flight.currency == insight.currency
+    )
+    return replace(insight, cheapest=min(insight.cheapest, *fares))
 
 
 def _add_stop_drops(total: StopDrops, page: StopDrops | None) -> None:
@@ -8126,7 +8400,7 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
         # answerable while the process still holds the driver, and on this arm
         # the navigation runs on the thread the signal is delivered to.
         with interrupt_guard():
-            results = _gflight_results(
+            results = _gflight_search(
                 legs,
                 opts,
                 top_n,
@@ -9319,7 +9593,7 @@ def _run_enriched_path(  # noqa: PLR0912, PLR0915 — one weave's outcome arms, 
         with _browser_scope(gf_mode):
             gf: list[Any]
             try:
-                gf = _gflight_results(
+                gf = _gflight_search(
                     legs,
                     opts,
                     top_n,

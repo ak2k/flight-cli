@@ -513,6 +513,14 @@ def escalated() -> bool:
     return latch is not None and latch.done
 
 
+def escalate() -> None:
+    """Move the search running now to Chrome, said once: for a caller whose own
+    threads met on rung 1 the throttle `_one_call_auto` escalates on."""
+    latch = _search_escalation.get()
+    if latch is not None and latch.take():
+        _gf_browser.announce_escalation()
+
+
 def server_error_waiter() -> Callable[[], bool]:
     """A caller's schedule of pauses before it reads again what Google refused.
 
@@ -2251,12 +2259,14 @@ class Board[T](list[T]):
     `separate_hidden` counts the separate-ticket itineraries a search asked to
     hide, and `separate_failed` is why the Cheapest tab, where those are listed,
     went unread. `capped_at` maps a currency to the highest fare on a page
-    priced in it that stopped at Google's row cap (`_ROW_CAP`): every fare in
-    that currency at or below it is listed, and a dearer one may be missing.
+    priced in it that stopped at Google's row cap (`_ROW_CAP`): a
+    dearer one may be missing. A cheaper one is listed on a page of one airport
+    pair, and can be left out of a page of several.
     Empty when no page stopped there. A round trip carries the lowest of its
     outbound page's and its return pages' in each currency, and a board
     showing the Cheapest tab's separate tickets the lower of its own and the
-    tab's in each currency (`lowest_caps`). `stopped` is the throttle,
+    tab's in each currency (`lowest_caps`). `separate_capped_at` is the tab's
+    alone, on a one-way board that shows its rows. `stopped` is the throttle,
     transport failure or dead browser that ended a round trip's pin loop after
     some pin was served: the rows are kept, and a caller that asks more pages
     reads it to end the search. `skipped` is how many of the `pinned` return
@@ -2288,6 +2298,7 @@ class Board[T](list[T]):
         self.partial = partial
         self.unread = unread
         self.capped_at: dict[str, float] = dict(capped_at or {})
+        self.separate_capped_at: dict[str, float] = {}
         self.stop_drops: StopDrops | None = None
         self.separate_hidden = separate_hidden
         self.separate_failed = separate_failed
@@ -3388,13 +3399,15 @@ def _with_separate_tickets(
     # adds, the routing having left any of them or not.
     capped_at = lowest_caps(answer.capped_at, page.capped_at)
     if filters.trip_type == TripType.ONE_WAY:
-        return with_notes(
+        one_way = with_notes(
             [*answer, *marked],
             insight=insight,
             filtered=filtered,
             unread=unread,
             capped_at=capped_at,
         )
+        one_way.separate_capped_at = dict(page.capped_at)
+        return one_way
     return with_notes(
         [*answer, *((r,) for r in marked)],
         insight=insight,

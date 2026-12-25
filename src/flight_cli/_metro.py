@@ -59,6 +59,14 @@ MAX_GF_LEG_AIRPORTS: Final = 11
 # still refused before it costs a minute of page loads.
 MAX_GF_PAGES: Final = 8
 
+# A one-way search over 2 to this many airport pairs also reads one page per pair,
+# since Google's page for several airports leaves out fares a pair's own page
+# lists. New York to London, three airports by six, is exactly 18.
+MAX_GF_PAIR_PAGES: Final = 18
+
+# How many pair pages are read at once.
+GF_PAIR_WORKERS: Final = 8
+
 # One page: the origins and the destinations it asks for.
 type GfPage = tuple[tuple[str, ...], tuple[str, ...]]
 
@@ -131,6 +139,15 @@ def gf_leg_pages(origins: Iterable[str], destinations: Iterable[str]) -> tuple[G
         return None
     _, _, a, b = best
     return tuple((og, dg) for og in _groups(o, a) for dg in _groups(d, b))
+
+
+def gf_leg_pairs(origins: Iterable[str], destinations: Iterable[str]) -> tuple[GfPage, ...]:
+    """One page per (origin, destination) pair of this leg, or none when it is a
+    single pair, more than `MAX_GF_PAIR_PAGES`, or a leg Google can't take."""
+    o, d = expand_airports(origins), expand_airports(destinations)
+    if not 1 < len(o) * len(d) <= MAX_GF_PAIR_PAGES or _shared_refusal(o, d) is not None:
+        return ()
+    return tuple(((a,), (b,)) for a in o for b in d)
 
 
 def gf_pages_refusal(origins: Iterable[str], destinations: Iterable[str]) -> str | None:
