@@ -209,6 +209,23 @@ def test_the_price_graph_does_not_refuse_on_a_server_error() -> None:
     _gf_calgraph._refuse_a_wall(PageFetch(_error_page(), _URL, 200))
 
 
+# ───────────────────────── the page without results ─────────────────────────
+
+# The whole `ds:1` of a page Google served in place of a board, captured
+# 2026-12-25 with its token redacted.
+_STUB: list[Any] = [
+    [None, None, 0, "<token>"],
+    [[8, *[None] * 7, [*[None] * 7, [8, 9, 10, 11, 12]]]],
+]
+
+
+def test_a_page_without_results_is_not_a_shape_change() -> None:
+    """Red at 0062f4c, which said "the payload layout changed"."""
+    with pytest.raises(GfBackendError) as caught:
+        gfid._rows_from_ds1(_STUB)
+    assert not isinstance(caught.value, GfPageShapeError)
+
+
 # ───────────────────────── the page is read again ─────────────────────────
 
 _THROTTLED = "<html><body>Our systems have detected unusual traffic</body></html>"
