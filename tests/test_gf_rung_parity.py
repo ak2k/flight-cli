@@ -517,7 +517,7 @@ def test_a_capped_board_says_where_it_stops_once(
     fmt: tuple[str, ...], gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Red at the base, which printed no line. A note in the envelope, not a
-    narrowing: every fare at or below the cap is on the board."""
+    narrowing."""
     gf_session(_answered("ds1_nyc_lon_token"))
     monkeypatch.setattr(cli, "_run_matrix_path", _no_matrix)
     result = CliRunner().invoke(cli.app, _search("--fast", *fmt), env={"COLUMNS": "250"})

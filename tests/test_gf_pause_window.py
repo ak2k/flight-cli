@@ -192,7 +192,8 @@ def test_each_cabin_reads_its_board_through_an_error_its_pauses_outlast(
     """`search NYC LON --dep D --backend gflight --fast [--cabin
     economy,business]`, every cabin's page erring for `_CLEAR` virtual seconds.
     Green at the base for one cabin; red there for two, whose second cabin was
-    refused with a server error after pauses of `[0.0, 0.0]`."""
+    refused with a server error after pauses of `[0.0, 0.0]`. One cabin also
+    reads its 18 pair pages, on threads whose own clocks start at the error."""
     gf_session(_error_page())
     clock = _ThreadTime()
     session = _LockstepSession(clock, 2 if cabins else 1, _answered("ds1_nyc_lon_token"))
@@ -203,7 +204,9 @@ def test_each_cabin_reads_its_board_through_an_error_its_pauses_outlast(
     stderr = " ".join(result.stderr.split())
     assert result.exit_code == 0, stderr
     assert "server error" not in stderr, stderr
-    assert sorted(clock.sleeps.values()) == [_SCHEDULE] * (2 if cabins else 1), clock.sleeps
+    pauses = list(clock.sleeps.values())
+    assert pauses == [_SCHEDULE] * len(pauses), clock.sleeps
+    assert len(pauses) == 2 if cabins else len(pauses) > 1, clock.sleeps
 
 
 def test_a_pause_asked_after_the_window_closed_is_zero_not_negative(

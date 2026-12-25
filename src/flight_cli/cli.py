@@ -6664,7 +6664,8 @@ def _search_stop(board: Any) -> GfBackendError | None:
 
 
 class _PageAsk:
-    """The pages of one search, asked in order, and what each one met.
+    """The pages of one search, asked in order, and what each one met. Pair pages
+    are asked side by side (`_ask_pairs`): one in flight at a stop still answers.
 
     A refusal of one page's URL is that page's own, so the pages after it are
     still asked. A throttle, a spent transport ladder or a dead browser is not
@@ -7240,8 +7241,9 @@ def _gflight_search(
     Google's page for several airports leaves out itineraries and prices some
     higher than a pair's own page does, and lists a few the pair pages do not, so
     both are read. The combined page, or pages where the leg needs more than one,
-    is asked first and fails as it does without the pairs when it meets a stop.
-    A pair page that fails is named on stderr and leaves the board `partial`.
+    is asked first, and where none answers the search is refused as it is without
+    the pairs: a wall, a consent page or a changed layout would meet each of them
+    too. A pair page that fails is named on stderr and leaves the board `partial`.
 
     What describes the search as asked comes from the combined page alone: the
     price insight, history and facets, the top-flight marks and the Cheapest
@@ -7279,14 +7281,14 @@ def _gflight_search(
             )
             if board is not None:
                 combined[i] = board
+        if not combined:
+            whole.raise_if_empty([])
         if whole.stop is None:
             paired = _ask_pairs(
                 split, lambda page, mode: _pair_board(page, opts, top_n, mode, gf_headed)
             )
         else:
             split.unasked.update(range(len(pairs)))
-    if not combined and not paired:
-        whole.raise_if_empty([])
     boards = list(combined.values())
     tabs = {i: b.separate_failed for i, b in combined.items() if b.separate_failed is not None}
     separate_failed = whole.tab_refusal(tabs)

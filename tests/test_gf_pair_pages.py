@@ -25,6 +25,7 @@ from flight_cli._metro import GF_PAIR_WORKERS, MAX_GF_PAIR_PAGES, METRO_MEMBERS,
 from flight_cli.domain import Leg, SearchOptions
 from test_gf_chunked_search import (
     _DEP,
+    _EAST,
     Page,
     _flat,
     _Google,
@@ -203,26 +204,37 @@ def test_a_throttle_costs_the_pair_pages_one_shared_ladder(monkeypatch: pytest.M
     assert len(named) == len(_PAIRS)
 
 
-def test_a_throttle_on_the_combined_page_ends_the_search_there(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("failure", "reads"),
+    [(GfThrottledError("rate-limited"), 5), (GfUpstreamStatusError(503), 1)],
+    ids=["throttled", "refused"],
+)
+def test_a_combined_page_that_fails_is_refused_before_any_pair_page(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception, reads: int
 ) -> None:
-    google = _Google(_PAIRS, refuse=lambda _page: GfThrottledError("rate-limited"))
+    google = _Google(_PAIRS, refuse=lambda _page: failure)
     buf = capture_err(monkeypatch)
     result = _search(monkeypatch, google, "NYC", "LON", *_JSON, "--gf-transport", "http")
     assert result.exit_code == 1
-    assert [p for p, _ in google.calls] == [_WHOLE] * 5
+    assert [p for p, _ in google.calls] == [_WHOLE] * reads
     assert "airport-pair" not in buf.getvalue()
 
 
-def test_a_refused_combined_page_is_named_and_the_pairs_answer(
+def test_one_of_two_combined_pages_refused_is_named_and_the_pairs_are_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    refuse = {_WHOLE: GfUpstreamStatusError(503)}.get
+    pairs = [(o, "LAX") for o in _EAST]
+    first: Page = (_EAST[:6], ("LAX",))
+    refuse = {first: GfUpstreamStatusError(503)}.get
     buf = capture_err(monkeypatch)
-    board = _board(monkeypatch, _Google(_PAIRS, refuse=refuse))
-    assert len(board) == len(_PAIRS)
+    monkeypatch.setattr(gfid, "_one_call", _Google(pairs, refuse=refuse))
+    board = cli._gflight_search(
+        (Leg(origins=_EAST, destinations=("LAX",), date=_DEP),), SearchOptions(), 10
+    )
+    assert len(board) == len(pairs)
+    assert isinstance(board, gfid.Board)
     assert board.partial
-    assert "Google Flights page 1 of 1" in _flat(buf.getvalue())
+    assert "Google Flights page 1 of 2" in _flat(buf.getvalue())
 
 
 @pytest.mark.parametrize("mode", ["auto", "browser"])

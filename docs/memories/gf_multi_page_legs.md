@@ -68,9 +68,11 @@ both are read and merged as above, one row per itinerary at its lowest price.
 The lowest fare was the same both ways on each. The Cheapest tab added nothing
 there, so only the combined page reads it.
 
-- The combined page, or pages past 11 airports, goes first. A stop there ends
-  the search as it does without pairs; any other refusal is named and the pairs
-  are still asked.
+- The combined page, or pages past 11 airports, goes first. Where none answers,
+  the search is refused, or goes to Matrix, as it does without pairs: a wall, a
+  consent page or a changed layout would meet each pair page too, at up to 3
+  GETs a page. Where one of two answers, the other is named and the pairs are
+  still asked. A stop leaves every pair unasked.
 - Pair pages are read 8 at a time (`GF_PAIR_WORKERS`) on rung 1, under one
   `shared_throttle_ladder` and the search's one pause window. Chrome reads them
   one at a time, because a session belongs to its thread and two cannot hold

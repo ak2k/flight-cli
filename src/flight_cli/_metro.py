@@ -6,7 +6,8 @@ table: `fli_bridge` and `links` build the Google request and the pinned link;
 `cli` counts members the same way, for example in the backend picker, the link
 caveats and the calendar grid gates; `_calendar_split` fans a multi-airport
 calendar out into one Matrix query per member-airport pair. `cli` also asks the
-award providers one query per member-airport pair. `_gf_postfilter` reads it
+award providers one query per member-airport pair, and Google one page per pair
+on a one-way (`gf_leg_pairs`). `_gf_postfilter` reads it
 only to keep a -CITIES exclusion of a metro code off the search page, where a
 row names the metro's airports and never the metro. Matrix is sent the user's
 metro token as typed, except in the per-pair queries `_calendar_split` builds.
