@@ -993,29 +993,29 @@ def test_a_headless_page_sends_the_plain_chrome_token(
     ("headed", "ua", "sent"),
     [
         (
-            True,
-            _HEADED_UA,
+            False,
+            _HEADLESS_UA,
             [
                 ("Browser.getVersion", None),
-                ("Emulation.setUserAgentOverride", {"userAgent": _HEADLESS_UA}),
+                ("Emulation.setUserAgentOverride", {"userAgent": _HEADED_UA}),
             ],
         ),
-        (True, _HEADLESS_UA, [("Browser.getVersion", None)]),
-        (False, _HEADLESS_UA, []),
+        (False, _HEADED_UA, [("Browser.getVersion", None)]),
+        (True, _HEADED_UA, [("Browser.getVersion", None)]),
     ],
-    ids=["headed", "headed-with-the-token", "headless"],
+    ids=["headless", "headless-with-a-plain-ua", "headed"],
 )
-def test_a_headed_window_sends_the_headless_token_once(
+def test_the_plain_chrome_token_is_set_once_and_only_where_it_is_missing(
     headed: bool,
     ua: str,
     sent: list[tuple[str, dict[str, Any] | None]],
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: pathlib.Path,
 ) -> None:
-    """Red at the base for `headed`, which sent Chrome's own UA and so read the
-    curated board Google serves a plain `Chrome/` token. Set once at launch, on
-    the page every later navigation reuses. A headless page already sends the
-    token and gets no CDP command."""
+    """Red at 0062f4c, which gave a headed window the `HeadlessChrome` token and
+    left a headless page its own. Set once at launch, on the page every later
+    navigation reuses. A UA that already says `Chrome` is not overridden, since
+    an override stops Chrome sending its `Sec-CH-UA` headers."""
     pw = _install(monkeypatch, tmp_path)
     pw.chromium._context.user_agent = ua
     with gfb.GfBrowserSession(headed=headed) as session:
@@ -1024,15 +1024,18 @@ def test_a_headed_window_sends_the_headless_token_once(
     assert pw.chromium._context.cdp_sent == sent
 
 
-def test_a_headed_window_whose_ua_cannot_be_set_is_a_launch_failure(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+@pytest.mark.parametrize("headed", [False, True], ids=["headless", "headed"])
+def test_a_page_whose_ua_cannot_be_set_is_a_launch_failure(
+    headed: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
 ) -> None:
-    """Red at the base, which sent no CDP command. The window would read a
-    board the default search never shows, so it is refused as any launch step
-    is, and the context and driver are taken down."""
+    """Red at 0062f4c for `headless`, which sent no CDP command. The page could
+    be answered without flights, so it is refused as any launch step is, and
+    the context and driver are taken down."""
     pw = _install(monkeypatch, tmp_path)
     pw.chromium._context.cdp_error = RuntimeError("Target page, context or browser has been closed")
-    session = gfb.GfBrowserSession(headed=True)
+    session = gfb.GfBrowserSession(headed=headed)
     with pytest.raises(GfBrowserUnavailableError):
         session.get_html(_PAGE_URL)
     assert (pw.chromium._context.closed, pw.stopped) == (True, True)
