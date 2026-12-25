@@ -29,7 +29,7 @@ from flight_cli.domain import (
     SpecificDateSearch,
     TimeOfDay,
 )
-from flight_cli.wire import booking_details_body, fare_rules_body, to_wire
+from flight_cli.wire import WireInputs, booking_details_body, fare_rules_body, to_wire
 
 FIXTURES = pathlib.Path(__file__).parent / "fixtures"
 
@@ -407,3 +407,8 @@ def test_no_stop_limit_sends_the_body_as_typed(stops: int | None) -> None:
     )
     ours = to_wire(search).as_json()
     assert ours == captured, _diff(captured, ours)
+
+
+def test_no_request_carries_the_field_matrix_rejects() -> None:
+    # Matrix answers 400 "Unknown name internalUser" to a body holding it.
+    assert "internalUser" not in WireInputs.model_fields

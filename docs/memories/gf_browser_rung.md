@@ -63,13 +63,13 @@ rung 1, requests alternating 4 s apart: 0 of 4 reads under
 own UA got the same 2-entry page. Headless Chrome under the plain token was not
 measured there.
 
-The cost is a multi-airport search's cheapest fare. Google serves that search a
-curated board under plain `Chrome`, which can leave out the cheapest airport
-pair. Measured 2026-10-05 on NYC-LON 2026-11-04, same URL: 72 rows from USD679
-under `Chrome`, where `HeadlessChrome` then read the 300 cheapest rows from
-USD488 (TP212/TP1328 EWR-OPO-LGW). A single airport pair (BOS-LHR, EWR-LGW,
-JFK-LAX) read one board under either token. `tests/test_gf_rung_parity.py`
-replays the nine pages behind these figures.
+A multi-airport search reads a full board under plain `Chrome`: 214 rows on
+NYC-LON and 300, the cap, on MIA,FLL-NYC, both 2026-12-25, when the token did
+not change the fares a served board listed. It had on 2026-10-05: on NYC-LON
+2026-11-04, same URL, `Chrome` read 72 rows from USD679 and `HeadlessChrome` 300
+from USD488, while a single airport pair (BOS-LHR, EWR-LGW, JFK-LAX) read one
+board under either. `tests/test_gf_rung_parity.py` replays the nine pages behind
+the 2026-10-05 figures.
 
 The override carries no `userAgentMetadata`, and Chrome then sends no
 `Sec-CH-UA*` header and leaves `navigator.userAgentData.brands` empty (measured
@@ -77,10 +77,11 @@ The override carries no `userAgentMetadata`, and Chrome then sends no
 headless `Sec-CH-UA` does not say `HeadlessChrome`. A headed window gets no
 override, so it keeps the headers.
 
-Google sometimes serves a page with no `ds:1` on it. On 2026-10-05, under
-`HeadlessChrome`, that happened to 2 of 7 rung-1 reads of q01 and 1 of 4 headless
-Chrome reads, and the next read of the same URL carried the board. No failing
-body was captured. Rung 1 therefore reads such a page up to three times
+Google sometimes serves a page with no `ds:1` on it, under either token: 5 of 20
+reads under plain `Chrome` on 2026-12-25, and 2 of 7 rung-1 reads of q01 and 1
+of 4 headless Chrome reads under `HeadlessChrome` on 2026-10-05. The next read
+of the same URL carried the board each time. No failing body was captured. Rung
+1 therefore reads such a page up to three times
 (`_gflight_ids._read_search_page`, raised as `_BoardlessPageError`), and then
 refuses it. A `ds:1` that decodes to a layout we cannot read is still refused at
 one read. Rung 2 navigates such a page once more, two navigations in all
@@ -109,16 +110,12 @@ board a multi-city search or `--split` reads (`cli._one_way_boards`) prints its 
 line, labeled by its slice (`Google Flights CDG→JFK one-way stops at ...`) or
 leg (`return one-way`): once every leg answered, since the tickets drawn from
 it stop at its cap, or alone when it holds no ticket. It is a
-note, not a narrowing (`complete` stays true): on five same-run pairs every
-curated row priced at or below the cap was on the 300-row board at the same
-price. The curated board a plain `Chrome` token gets has been under 100 rows, so
-it reaches no cap, prints no line, and nothing in the output says that it can
-leave out the cheapest airport pair. A routing-filtered search of a capped board
-loses the matching rows above the cap, which the cap line names, on a board the
-filter emptied too. The merged table is the exception: with Google's board empty
-it shows Matrix's rows, and prints no line. So does a search handed to Matrix,
-on every hand-off arm: the cap bounds the board Matrix replaced, not Matrix's
-answer (`tests/test_gf_throttle_handoff.py`). The cross-check document
+note, not a narrowing (`complete` stays true). A routing-filtered search of a
+capped board loses the matching rows above the cap, which the cap line names, on
+a board the filter emptied too. The merged table is the exception: with Google's
+board empty it shows Matrix's rows, and prints no line. So does a search handed
+to Matrix, on every hand-off arm: the cap bounds the board Matrix replaced, not
+Matrix's answer (`tests/test_gf_throttle_handoff.py`). The cross-check document
 (`--enrich --format json` or `envelope`) prints it, since its `search` half is
 Google's board.
 

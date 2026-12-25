@@ -90,7 +90,6 @@ class WireInputs(_Wire):
     sliceIndex: int = 0
     sorts: str = "default"
     firstDayOfWeek: str = "SUNDAY"
-    internalUser: bool = False
     changeOfAirport: bool = True
     checkAvailability: bool = True
     # Extra legs beyond the route's own minimum, not stops: on a route with no
