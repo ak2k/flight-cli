@@ -179,6 +179,10 @@ class _FakePage:
     def __init__(self, outcomes: list[Any]) -> None:
         self._outcomes = outcomes
         self.gotos: list[tuple[str, str, float]] = []
+        # The User-Agent each navigation sent: the page's override, else the
+        # browser's own.
+        self.uas_at_goto: list[str] = []
+        self.ua_override: str | None = None
         self.url = ""
         # What the page does, by the call that lets it happen: every event in
         # `on_goto` fires inside the navigation and every one in `on_click`
@@ -261,6 +265,7 @@ class _FakePage:
         self.gotos.append((url, wait_until, timeout))
         if self.context is not None:
             self.cookies_at_goto.append(self.context.sent_to(url))
+            self.uas_at_goto.append(self.ua_override or self.context.user_agent)
         self.url = url
         outcome = self._outcomes[min(len(self.gotos) - 1, len(self._outcomes) - 1)]
         # `BaseException` for the same reason as the body read: under the
@@ -281,15 +286,20 @@ _HEADED_UA = (
 
 class _FakeCdp:
     """A CDP session on the page: `Browser.getVersion` answers the context's
-    UA, and every command is recorded on the context."""
+    UA, a UA override holds for this page alone, and every command is recorded
+    on the context."""
 
-    def __init__(self, context: _FakeContext) -> None:
+    def __init__(self, context: _FakeContext, page: _FakePage) -> None:
         self._context = context
+        self._page = page
 
     def send(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         self._context.cdp_sent.append((method, params))
         if self._context.cdp_error is not None:
             raise self._context.cdp_error
+        if method == "Emulation.setUserAgentOverride":
+            assert params is not None
+            self._page.ua_override = params["userAgent"]
         return {"userAgent": self._context.user_agent} if method == "Browser.getVersion" else {}
 
 
@@ -349,7 +359,7 @@ class _FakeContext:
 
     def new_cdp_session(self, page: _FakePage) -> _FakeCdp:
         assert page is self._page
-        return _FakeCdp(self)
+        return _FakeCdp(self, page)
 
     def new_page(self) -> _FakePage:
         # The last step inside `_ensure_page`'s try, and the one whose failure
@@ -357,6 +367,9 @@ class _FakeContext:
         # the launch block's tail is reachable by no test.
         if self._new_page_error is not None:
             raise self._new_page_error
+        # One object stands for every page opened, so a test reads all the
+        # navigations in one place; a new page starts without an override.
+        self._page.ua_override = None
         return self._page
 
     def close(self) -> None:
@@ -980,13 +993,15 @@ _HEADLESS_UA = (
 def test_a_headless_page_sends_the_plain_chrome_token(
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
-    """Red at 0062f4c, which left headless Chrome its own `HeadlessChrome` UA."""
+    """Red at 0062f4c, which left headless Chrome its own `HeadlessChrome` UA.
+    An override belongs to one page, so the second navigation is red where it
+    runs on a new page that was given none."""
     pw = _install(monkeypatch, tmp_path)
     pw.chromium._context.user_agent = _HEADLESS_UA
     with gfb.GfBrowserSession(headed=False) as session:
         session.get_html(_PAGE_URL)
-    overrides = [p for m, p in pw.chromium._context.cdp_sent if m.endswith("setUserAgentOverride")]
-    assert overrides == [{"userAgent": _HEADED_UA}]
+        session.get_html(_PAGE_URL)
+    assert _page_of(pw).uas_at_goto == [_HEADED_UA, _HEADED_UA]
 
 
 @pytest.mark.parametrize(
