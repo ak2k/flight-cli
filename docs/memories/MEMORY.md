@@ -117,8 +117,9 @@ go into detail and are loaded on demand.
   key, and a multi-city trip answered as one Google one-way per slice beside
   Matrix, or alone under `--backend gflight`.
 - [gf_multi_page_legs.md](gf_multi_page_legs.md) — A leg over 11 airports
-  asked as several pages (`_metro.gf_leg_pages`, at most 8), how the pages'
-  rows merge, a paged round trip's pins and cost, a refused page,
+  asked as several pages (`_metro.gf_leg_pages`, at most 8), the page per
+  airport pair a one-way over 2 to 18 pairs also reads, how the pages' rows
+  merge, a paged round trip's pins and cost, a refused page,
   `calendar --fast -d 5-7` as one price graph per trip length, and
   `search --split`'s two one-way tickets.
 - [gf_date_grid.md](gf_date_grid.md) — `flight calendar` on Google: the

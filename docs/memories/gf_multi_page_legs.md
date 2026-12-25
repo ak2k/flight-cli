@@ -1,10 +1,10 @@
-# GF airport sets over several pages: legs over 11 airports, merged boards, paged round-trip pins, `calendar --fast -d` ranges, `search --split`
+# GF airport sets over several pages: legs over 11 airports, a page per airport pair, merged boards, paged round-trip pins, `calendar --fast -d` ranges, `search --split`
 
 One Google answer built from several page loads: a leg over 11 airports split
 into pages, how the pages' rows merge, what a paged round trip costs, a refused
 page, one price graph per trip length, and `search --split`'s two one-way
 tickets. Read before touching `_metro.gf_leg_pages` / `gf_pages_refusal`,
-`cli._merged_boards`, `cli._union_pins`, `cli._PageAsk`,
+`cli._gflight_search`, `cli._merged_boards`, `cli._union_pins`, `cli._PageAsk`,
 `_gf_calgraph.page_budget_blocker`, or `cli._graph_range_document`.
 
 ## One answer from several Google pages
@@ -56,6 +56,41 @@ one that holds no pin included (`_page_board` with `top_n` 0, whose insight is
 then its kept outbounds'). Each return is priced within its own page's airports: out
 of JFK and back into IAD, an origin of another page, is not asked. A paged
 round trip that answers prints one dim stderr line saying so.
+
+**A one-way over 2 to 18 airport pairs also reads one page per pair**
+(`cli._gflight_search`, `_metro.gf_leg_pairs`). Google's page for several
+airports leaves fares out, not only above its row cap. Measured 2026-12-25,
+one-way 2027-02-10, default board: NYC-LON listed 214 fares over 7 pairs on the
+combined page and 925 over 12 on the pair pages, which held every combined fare
+and priced 11 shared itineraries lower and 2 higher. MIA,FLL-NYC listed 300
+(the cap) against 435, and the combined page held 4 the pair pages did not. So
+both are read and merged as above, one row per itinerary at its lowest price.
+The lowest fare was the same both ways on each. The Cheapest tab added nothing
+there, so only the combined page reads it.
+
+- The combined page, or pages past 11 airports, goes first. A stop there ends
+  the search as it does without pairs; any other refusal is named and the pairs
+  are still asked.
+- Pair pages are read 8 at a time (`GF_PAIR_WORKERS`) on rung 1, under one
+  `shared_throttle_ladder` and the search's one pause window. Chrome reads them
+  one at a time, because a session belongs to its thread and two cannot hold
+  the profile; `auto` moves the pages a throttle left there. Measured on another
+  machine outside the ladder: 19 pages in 2.2 s with 8 workers, no throttle in
+  92 reads. Several such searches back to back are not measured.
+- The workers are daemon threads the caller waits for on an event, so a Ctrl-C
+  does not wait out a GET or a ladder's sleep.
+- A pair page that fails, for any reason, leaves the board `partial` and is
+  named on stderr, one line per reason: `Google Flights: 1 of 18 airport-pair
+  page is missing (EWR→LCY): <reason>.` It never ends the search, even beside an
+  empty combined page. A pair page with no rows is an answer.
+- Insight, history, facets and top-flight marks come from the combined page,
+  the one that asks the user's question; the insight's cheapest is lowered to a
+  cheaper merged fare. `dropped`, `unread` and `stop_drops` are the larger of
+  the combined and pair totals, since most rows are on both. The combined page's
+  row cap is reported only while a pair page is missing.
+- Past 18 pairs, on a round trip, with several cabins and for the one-ways of
+  `--split` and a multi-city search, no pair page is read. `MAX_GF_PAGES` is
+  another bound: it limits how a leg over 11 airports is split.
 
 **A refused page is named and the other pages still answer.** `cli._PageAsk`
 asks the pages in order. A page Google refuses (a 503, a page-shape change,
