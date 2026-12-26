@@ -262,7 +262,7 @@ def test_the_price_graph_does_not_refuse_on_a_page_without_results() -> None:
 
 
 def test_a_page_without_results_is_read_once_on_either_rung(
-    gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
     page = _page(json.dumps(_STUB))
     fake = gf_session(page)
