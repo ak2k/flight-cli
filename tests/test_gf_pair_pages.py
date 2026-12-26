@@ -1032,3 +1032,70 @@ def test_a_single_combined_page_that_breaks_is_said_as_one_page_is(
     result = _search(monkeypatch, google, "NYC", "LON", *_FAST)
     assert (result.exit_code, len(google.calls)) == (1, 1)
     assert _flat(result.stderr) == "Google Flights query failed: too many redirects"
+
+
+def test_rows_filtered_on_the_pair_pages_alone_are_said_as_filtered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def added(page: Page) -> list[gfid.GFlightWithId]:
+        return [_row(999, _DEP, "EWR", "LCY", 90.0)] if page == _pair("EWR", "LCY") else []
+
+    google = _Google([], added=added)
+    result = _search(monkeypatch, google, "NYC", "LON", *_FAST, "--max-price", "60")
+    assert result.exit_code == 0, result.output
+    said = _flat(result.stderr)
+    assert "no itinerary matched a price cap of USD 60 (1 rows filtered out)." in said, said
+
+
+def test_the_cheapest_tabs_own_row_cap_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    google = _Google(_PAIRS)
+
+    def call(filters: Any, *, cheapest: bool = False, **kw: Any) -> gfid.Board[gfid.GFlightWithId]:
+        cap = 150.0 if cheapest else 210.0 if _asked(filters) == _WHOLE else 700.0
+        return gfid.Board(google(filters, cheapest=cheapest, **kw), capped_at={"USD": cap})
+
+    assert _board(monkeypatch, call, separate_tickets="show").capped_at == {"USD": 150.0}
+
+
+def test_the_hidden_separate_tickets_of_every_combined_page_are_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    google = _Google(
+        [(o, "LAX") for o in _EAST],
+        marked=lambda page: [_marked(_row(960, _DEP, page[0][0], "LAX", 50.0))],
+    )
+    argv = (*_FAST, "--no-separate-tickets")
+    result = _search(monkeypatch, google, ",".join(_EAST), "LAX", *argv)
+    assert result.exit_code == 0, result.output
+    assert len(google.cheapest) == 2
+    assert "2 itineraries on separate tickets hidden" in _flat(result.stderr)
+
+
+@pytest.mark.parametrize("origins", [("JFK", "EWR"), _EAST], ids=["one-page", "two-pages"])
+def test_the_combined_pages_history_and_facets_are_the_searchs(
+    monkeypatch: pytest.MonkeyPatch, origins: tuple[str, ...]
+) -> None:
+    google = _Google([(o, "LAX") for o in origins])
+    told: list[float] = []
+
+    def call(filters: Any, **kw: Any) -> gfid.Board[gfid.GFlightWithId]:
+        price = 1000.0
+        if len(_asked(filters)[0]) > 1:
+            told.append(price := 1.0 + len(told))
+        history = gfid.PriceHistory(((_DEP, price),), "USD")
+        facets = gfid.RouteFacets("USD", price, 2000.0, 60, 600, 30, 300, (), (), ())
+        return gfid.Board(google(filters, **kw), history=history, facets=facets)
+
+    monkeypatch.setattr(gfid, "_one_call", call)
+    board = cli._gflight_search(
+        (Leg(origins=origins, destinations=("LAX",), date=_DEP),), SearchOptions(), 10
+    )
+    assert isinstance(board, gfid.Board)
+    histories = [h for h in (board.history, *board.page_histories) if h is not None]
+    facets = [f for f in (board.facets, *board.page_facets) if f is not None]
+    assert told == [1.0, 2.0][: len(told)]
+    assert [h.points[0][1] for h in histories] == told
+    assert [f.price_low for f in facets] == told
+    assert (len(board.page_histories), len(board.page_facets)) == (
+        (0, 0) if len(told) == 1 else (2, 2)
+    )
