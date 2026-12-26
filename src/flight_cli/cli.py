@@ -8449,22 +8449,18 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
     rps: float | None = None,
     impersonate: str | None = None,
     separate_tickets: SeparateTickets = "off",
-) -> int | None:
+) -> bool:
     """Google Flights path: build fli filter → query → render. Single-leg or round-trip.
 
-    Returns None once it has answered. The one answer it does not give itself:
-    when the routing filter emptied Google's board and `matrix_fallback` is set,
-    it prints nothing and returns how many rows the filter dropped, for the
-    caller to hand the search to Matrix with that reason. A party with an
-    infant that Google served no rows at all is handed on the same way, with
-    its own note and a return of 0: Google has answered a route with flights
-    with an empty board for any infant. Not handed on, that empty answer
-    carries a note saying so and `matrix_remedy`, how to ask Matrix. With
-    `hand_off_failure` set, a query that fails is handed on as well: the reason
-    is said here, on stderr, in the words the enriched table uses for it, and
-    the return is 0 so the caller adds none of its own. An award search the
-    filter left with separate-ticket rows alone is handed on the same way. A
-    failure that is not handed on exits 1 with stdout empty.
+    Returns whether the search is handed to Matrix instead of answered, the reason
+    said here on stderr: with `matrix_fallback` set, where the row filter emptied
+    Google's board, left an award search separate-ticket rows alone, or Google
+    served no rows at all to a party with an infant, since it has answered a
+    route with flights with an empty board for any infant. Not handed on, that
+    last empty answer carries a note saying so and `matrix_remedy`, how to ask
+    Matrix. With `hand_off_failure` set, a query that fails is handed on as well,
+    in the words the enriched table uses for it. A failure that is not handed on
+    exits 1 with stdout empty.
 
     An empty board that is not handed on still runs the awards when `run_pp`
     is set, so the document an awards run writes has one shape whatever
@@ -8524,7 +8520,7 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
             # the full stop its remedy carries and every other refusal's does not.
             note = refusal.note.removesuffix(".")
             err.print(f"[dim]Using Matrix: {note}.[/]")
-            return 0
+            return True
         err.print(refusal.message)
         raise typer.Exit(1) from e
     except (typer.Exit, typer.Abort):  # an orderly exit is not a failure
@@ -8533,11 +8529,12 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
         if hand_off_failure:
             note = f"Google Flights query failed: {_safe_text(e)}".removesuffix(".")
             err.print(f"[dim]Using Matrix: {note}.[/]")
-            return 0
+            return True
         err.print(f"[red]Google Flights query failed:[/] {_safe_text(e)}")
         raise typer.Exit(1) from e
 
     dropped: int = getattr(results, "dropped", 0)
+    where = _on_pages_read(results)
     # Said before the hand-off below: shown or read, these itineraries could
     # have answered a search that now goes to Matrix.
     _note_separate_tickets(
@@ -8557,17 +8554,23 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
             _note_google_unread(opts.cabin, results)
             if infant_board:
                 err.print(
-                    "[dim]Using Matrix: Google Flights served no rows for a party with an "
-                    "infant.[/]"
+                    f"[dim]Using Matrix: Google Flights served no rows{where} for a party "
+                    "with an infant.[/]"
                 )
-            return dropped
+            else:
+                err.print(
+                    "[dim]Using Matrix: no Google Flights itinerary matched "
+                    f"{_safe_text(_row_checks(legs, opts))}{where} "
+                    f"({dropped:d} rows filtered out).[/]"
+                )
+            return True
         # The award table matches one-ticket rows, so a board of separate-ticket
         # rows alone answers an award search no better than an empty one.
         if run_pp and all(_separately_ticketed(r) for r in results):
             _note_google_unread(opts.cabin, results)
             err.print(
                 "[dim]Using Matrix: no one-ticket Google Flights itinerary matched "
-                f"{_safe_text(_row_checks(legs, opts))} ({dropped:d} rows filtered out). "
+                f"{_safe_text(_row_checks(legs, opts))}{where} ({dropped:d} rows filtered out). "
                 f"Awards are matched to one-ticket rows; {len(results):d} "
                 + (
                     "itinerary on separate tickets did match, and --cash-only lists it."
@@ -8576,11 +8579,11 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
                 )
                 + "[/]"
             )
-            return 0
+            return True
     if infant_board:
         _envelope.narrow(of="gflight")
         err.print(
-            "[yellow]Google Flights served no rows for a party with an infant, as it has "
+            f"[yellow]Google Flights served no rows{where} for a party with an infant, as it has "
             f"on routes with flights. For Matrix's answer, {_safe_text(matrix_remedy)}.[/]"
         )
     _pin_cap_note(legs=legs, top_n=top_n)
@@ -8596,7 +8599,7 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
         _answer_gf_empty(
             dropped,
             json_out=json_out,
-            where=_on_pages_read(results),
+            where=where,
             pinned=getattr(results, "pinned", 0),
             checks=_row_checks(legs, opts),
             cap=_page_cap_text(opts),
@@ -8630,7 +8633,7 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
         _answer_gf_empty(
             dropped,
             json_out=json_out,
-            where=_on_pages_read(results),
+            where=where,
             pinned=getattr(results, "pinned", 0),
             checks=_row_checks(legs, opts),
             cap=_page_cap_text(opts),
@@ -8652,7 +8655,7 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
         # Matrix's answer is empty.
         if run_pp:
             run_awards(results, fli_results_to_search_result(results))
-        return None
+        return False
 
     # `-n` is one number for everything the user can act on. Google's page
     # serves its whole board whatever count is asked of it, so the
@@ -8712,7 +8715,7 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
             )
             _record_split_ticket(ticket, opts.bags)
         if not run_pp:
-            return None
+            return False
     elif json_out and not run_pp:
         out = _gflight_json_document(results, opts.bags)
         if verify_row is not None:
@@ -8724,7 +8727,7 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
                 rps=rps,
                 impersonate=impersonate,
             )
-            return None
+            return False
         if split:
             doc: Any = _with_split_ticket(
                 out,
@@ -8742,7 +8745,7 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
         else:
             doc = out
         sys.stdout.write(json.dumps(doc, indent=2, default=str))
-        return None
+        return False
 
     # `not json_out` as well as `not awards_only`: the early return above fires
     # only with awards OFF, so with them on the document is written further
@@ -8812,7 +8815,7 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
         )
     if verify_row is not None:
         _print_verified(results[verify_row - 1], verify_row, opts, rps=rps, impersonate=impersonate)
-    return None
+    return False
 
 
 def _paint_first_gf_table(
@@ -13079,7 +13082,7 @@ def search(  # noqa: PLR0912, PLR0915 — one branch per flag that refuses or re
         # --split prices the one-ways after the round trip's search returns; one
         # scope held across both keeps them on a single Chrome.
         with search_escalation(), _browser_scope(gf_mode) if split else contextlib.nullcontext():
-            unmatched = _run_gflight_path(
+            handed_on = _run_gflight_path(
                 no_cache=_resolve_no_cache(no_cache),
                 legs=legs,
                 opts=opts,
@@ -13108,13 +13111,8 @@ def search(  # noqa: PLR0912, PLR0915 — one branch per flag that refuses or re
                 impersonate=impersonate,
                 separate_tickets=separate,
             )
-        if unmatched is None:
+        if not handed_on:
             return
-        if unmatched:
-            err.print(
-                f"[dim]Using Matrix: no Google Flights itinerary matched "
-                f"{_safe_text(_row_checks(legs, opts))} ({unmatched:d} rows filtered out).[/]"
-            )
 
     split_ticket: dict[str, Any] | None = None
     if beside_matrix and per_slice:
