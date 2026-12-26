@@ -8872,8 +8872,8 @@ def _paint_first_gf_table(
             )
         elif cap is not None:
             err.print(
-                f"[yellow]Google Flights: no fare at or under {_safe_text(cap)}{_safe_text(where)}; "
-                "awaiting Matrix…[/]"
+                f"[yellow]Google Flights: no fare at or under {_safe_text(cap)}"
+                f"{_safe_text(where)}; awaiting Matrix…[/]"
             )
         else:
             err.print(f"[yellow]Google Flights: no results{_safe_text(where)}; awaiting Matrix…[/]")
