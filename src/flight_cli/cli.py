@@ -6599,11 +6599,14 @@ def _note_row_cap(
 
 
 def _combines_pairs(legs: tuple[Leg, ...]) -> bool:
-    """Whether one page for `legs` answers several airport pairs on any leg."""
-    return any(
-        len(set(expand_airports(lg.origins))) > 1 or len(set(expand_airports(lg.destinations))) > 1
-        for lg in legs
-    )
+    """Whether one page for `legs` answers several airport pairs on any leg,
+    counting the airports the page is asked for: MLH is asked for as BSL."""
+    from .fli_bridge import fli_airport  # noqa: PLC0415 — fli
+
+    def several(codes: tuple[str, ...]) -> bool:
+        return len({fli_airport(a).name for a in expand_airports(codes)}) > 1
+
+    return any(several(lg.origins) or several(lg.destinations) for lg in legs)
 
 
 def _note_combined_pairs(
