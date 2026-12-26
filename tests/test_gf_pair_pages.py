@@ -684,3 +684,56 @@ def test_a_party_with_an_infant_handed_to_matrix_speaks_of_the_pages_read(
         "Using Matrix: Google Flights served no rows on the pages read for a party with an infant."
         in said
     )
+
+
+@pytest.mark.parametrize("typed", ["BSL,ZRH,GVA,LHR,FRA,CDG,MLH", "MLH,BSL,ZRH,GVA,LHR,FRA,CDG"])
+def test_a_second_code_of_an_airport_asks_no_more_pairs(
+    monkeypatch: pytest.MonkeyPatch, typed: str
+) -> None:
+    airports = ("BSL", "ZRH", "GVA", "LHR", "FRA", "CDG")
+    pairs = [(o, d) for o in _NYC for d in airports]
+    alone = _pair("JFK", "BSL")
+    google = _Google(
+        pairs, added=lambda page: [_row(999, _DEP, "JFK", "BSL", 50.0)] * (page == alone)
+    )
+    env = _envelope_of(_search(monkeypatch, google, "NYC", typed, *_ENVELOPE))
+    assert google.calls[0] == ((_NYC, airports), None)
+    assert sorted(p for p, _ in google.calls[1:]) == sorted(_pair(o, d) for o, d in pairs)
+    assert env["complete"] is True
+    assert min(r["price"] for c in env["results"] for r in c["rows"]) == 50
+
+
+def test_matrix_is_handed_the_codes_the_user_gave(monkeypatch: pytest.MonkeyPatch) -> None:
+    google = _Google([("JFK", "BSL")])
+    handed: list[tuple[Leg, ...]] = []
+
+    def matrix(*, legs: tuple[Leg, ...], **_kw: object) -> None:
+        handed.append(legs)
+
+    monkeypatch.setattr(cli, "_run_matrix_path", matrix)
+    result = _search(monkeypatch, google, "JFK", "MLH,BSL,LHR", "--fast", "--max-price", "60")
+    assert result.exit_code == 0, result.output
+    assert [legs[0].destinations for legs in handed] == [("MLH", "BSL", "LHR")]
+    assert len(google.calls) == 1 + 2
+
+
+def test_a_combined_pages_insight_takes_the_fare_of_an_airport_asked_by_its_other_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    served = ("BSL", *_EAST[1:])
+    pairs = [("JFK", d) for d in served]
+    cheap = _pair("JFK", "BSL")
+    google = _Google(
+        pairs,
+        fare=lambda i: 200.0 + i,
+        added=lambda page: [_row(999, _DEP, "JFK", "BSL", 90.0)] * (page == cheap),
+    )
+
+    def call(filters: Any, **kw: Any) -> gfid.Board[gfid.GFlightWithId]:
+        whole = len(_asked(filters)[1]) > 1
+        insight = gfid.PriceInsight(200.0, 150.0, 400.0, "USD") if whole else None
+        return gfid.Board(google(filters, **kw), insight=insight)
+
+    typed = ",".join(("MLH", *_EAST[1:]))
+    env = _envelope_of(_search(monkeypatch, call, "JFK", typed, *_ENVELOPE))
+    assert [(i["cheapest"], i["level"]) for i in env["insight"]] == [(90, "low"), (200, "typical")]
