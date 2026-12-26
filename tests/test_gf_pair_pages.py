@@ -798,3 +798,33 @@ def test_a_later_combined_page_that_breaks_loses_no_page_already_read(
     named = [n for n in env["notes"] if n.startswith("Google Flights page 2 of 2")]
     assert len(named) == 1
     assert named[0].endswith(" is missing: the query failed: [bad] row.")
+
+
+_MANY = (*_EAST, "ORD", "DFW", "DEN", "SEA", "SFO", "IAH")
+_TABS_UNREAD = "Itineraries on separate tickets not read:"
+
+
+@pytest.mark.parametrize("count", range(2, MAX_GF_PAIR_PAGES + 1))
+def test_a_search_loads_at_most_twenty_pages(monkeypatch: pytest.MonkeyPatch, count: int) -> None:
+    """Over 11 airports the pairs are asked beside two combined pages, whose
+    Cheapest tabs take what the 20 leave: one at 17 pairs, none at 18."""
+    origins = _MANY[:count]
+    google = _Google([(o, "LAX") for o in origins])
+    env = _envelope_of(_search(monkeypatch, google, ",".join(origins), "LAX", *_ENVELOPE))
+    whole = 1 if count < 11 else 2
+    omitted = max(0, 2 * whole + count - 20)
+    assert (len(google.calls), len(google.cheapest)) == (whole + count, whole - omitted)
+    assert len(google.calls) + len(google.cheapest) <= 20
+    assert env["complete"] is (omitted == 0)
+    said = [n for n in env["notes"] if n.startswith(_TABS_UNREAD)]
+    assert len(said) == bool(omitted), said
+    if omitted:
+        assert f"{omitted} of the 2 combined pages" in said[0]
+
+
+def test_a_search_with_no_room_for_a_tab_says_an_empty_answer_is_of_the_pages_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = _search(monkeypatch, _Google([]), ",".join(_MANY), "LAX", *_FAST)
+    assert result.exit_code == 0, result.output
+    assert _flat(result.stdout) == "Google Flights: no results on the pages read."
