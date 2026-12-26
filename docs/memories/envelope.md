@@ -141,8 +141,9 @@ has served such a board on a route with flights; a Google board with rows
 asked as several pages that is `partial` (`cli._gflight_pages`): a page did not
 answer, or the trip is round and each return flies back between its own
 page's airports; a Google board with a page that answered several airport pairs
-(`cli._note_combined_pairs`, a `Board.combined`), emptied by a filter or not,
-since such a page can leave out fares; Google's Cheapest tab unread (`cli._note_separate_tickets`,
+without each pair's own page read beside it (`cli._note_combined_pairs`, a
+`Board.combined`), emptied by a filter or not, since such a page can leave out
+fares; Google's Cheapest tab unread (`cli._note_separate_tickets`,
 whose `Itineraries on separate tickets not read: …` line is the note), since
 it may list itineraries on separate tickets the user did not opt out of. A
 hand-off

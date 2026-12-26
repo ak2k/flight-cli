@@ -545,7 +545,7 @@ def test_a_capped_board_says_where_it_stops_once(
     assert _cap_lines(" ".join(result.stderr.split())) == [_CAP_LINE]
     if fmt[-1:] == ("envelope",):
         env = json.loads(result.stdout)
-        assert (env["backend"], env["complete"]) == ("gflight", False)
+        assert (env["backend"], env["complete"]) == ("gflight", True)
         assert _cap_lines(" ".join(env["notes"])) == [_CAP_LINE]
 
 
@@ -635,7 +635,7 @@ def test_a_capped_board_the_routing_emptied_still_names_its_cap(
     result = CliRunner().invoke(cli.app, argv)
     assert result.exit_code == 0, result.output
     env = json.loads(result.stdout)
-    assert (env["backend"], env["complete"], env["results"][0]["rows"]) == ("gflight", False, [])
+    assert (env["backend"], env["complete"], env["results"][0]["rows"]) == ("gflight", True, [])
     assert _cap_lines(" ".join(result.stderr.split())) == [_CAP_LINE]
     assert _cap_lines(" ".join(env["notes"])) == [_CAP_LINE]
 
@@ -714,7 +714,7 @@ def test_the_cross_check_document_names_the_cap_of_a_board_the_routing_emptied(
         env = json.loads(result.stdout)
         assert (env["backend"], env["complete"], env["results"][0]["rows"]) == (
             "gflight",
-            False,
+            True,
             [],
         )
         assert _cap_lines(" ".join(env["notes"])) == [_CAP_LINE]

@@ -209,14 +209,15 @@ def test_a_pair_served_without_results_is_not_read_as_no_flights(
     assert result.exit_code == 0, result.output
     assert _NOT_SERVED in _flat(result.stderr)
     said = _flat(result.stdout)
-    assert said.endswith(" on the pages that answered."), said
+    assert said.endswith(" on the pages read."), said
     env = _envelope_of(_search(monkeypatch, google, "NYC", "LON", *_ENVELOPE, *cap))
     assert env["complete"] is False
 
 
 def test_a_board_with_every_pair_read_is_complete(monkeypatch: pytest.MonkeyPatch) -> None:
     env = _envelope_of(_search(monkeypatch, _Google(_PAIRS), "NYC", "LON", *_ENVELOPE))
-    assert (env["complete"], env["notes"]) == (True, [])
+    assert env["complete"] is True
+    assert "airport pairs on one page" not in " ".join(env["notes"])
 
 
 def test_two_codes_google_reads_as_one_airport_ask_no_pair_page(

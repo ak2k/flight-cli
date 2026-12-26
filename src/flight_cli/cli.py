@@ -6622,8 +6622,9 @@ def _note_combined_pairs(
     of: _envelope.Backend | None = "gflight",
 ) -> None:
     """One stderr line, and a narrowing, when a page on the board answered several
-    airport pairs (`Board.combined`): it can leave out fares at any price, so
-    neither the rows shown nor a filter that left none is the whole answer.
+    airport pairs, not each read alone too (`Board.combined`): it can leave out
+    fares at any price, so neither the rows shown nor a filter that left none is
+    the whole answer.
     Called beside `_note_row_cap`, whose `cabin` and `one_way` it takes. `of` is
     the backend whose answer is narrower (`_envelope.narrow`)."""
     if not getattr(results, "combined", False):
@@ -7319,7 +7320,8 @@ def _gflight_search(
     both are read. The combined page, or pages where the leg needs more than one,
     is asked first, and where none answers the search is refused as it is without
     the pairs: a wall, a consent page or a changed layout would meet each of them
-    too. A pair page that fails is named on stderr and leaves the board `partial`.
+    too. A pair page that fails is named on stderr and leaves the board `partial`
+    and `combined`; with every pair page read it is not `combined`.
 
     What describes the search as asked comes from the combined page alone: the
     price insight, history and facets, the top-flight marks and the Cheapest
@@ -7328,7 +7330,11 @@ def _gflight_search(
 
     `cancelled` ends the pair pages, those in flight included, with
     `_SearchCancelledError`."""
-    pairs = gf_leg_pairs(legs[0].origins, legs[0].destinations) if len(legs) == 1 else ()
+    pairs = (
+        gf_leg_pairs(legs[0].origins, legs[0].destinations)
+        if len(legs) == 1 and _combines_pairs(legs)
+        else ()
+    )
     if not pairs:
         return _gflight_results(
             legs, opts, top_n, gf_mode, gf_headed, separate_tickets=separate_tickets
@@ -7396,6 +7402,7 @@ def _gflight_search(
         capped_at=lowest_caps(*caps),
         stopped=whole.stop or split.stop,
     )
+    merged.combined = not whole_pairs
     merged.stop_drops = max(totals.stop_drops, pair_totals.stop_drops, key=lambda d: d.rows)
     if len(whole.pages) == 1:
         for b in boards:
@@ -8356,10 +8363,17 @@ def _return_checks_google_skips(legs: tuple[Leg, ...]) -> str | None:
     return _join_reasons(names) or "the routing"
 
 
+def _on_pages_read(board: list[Any]) -> str:
+    """What bounds a statement that an empty `board` holds no fare: nothing, or
+    the pages read where it is `partial`, since a missing page may hold one."""
+    return " on the pages read" if getattr(board, "partial", False) else ""
+
+
 def _answer_gf_empty(
     dropped: int,
     *,
     json_out: bool,
+    where: str = "",
     pinned: int = 0,
     checks: str = "the routing",
     cap: str | None = None,
@@ -8375,6 +8389,7 @@ def _answer_gf_empty(
     reason names it, because the outbounds it did not pin may have matching
     returns that were never searched. `cap` names the price cap the page was
     asked for, if it was, so a board it served empty says no fare is under it.
+    `where` bounds each of these reasons (`_on_pages_read`).
 
     `answer_follows` says another writer gives this run's stdout after this:
     the award renderer (the document under `--format json`, the whole answer
@@ -8384,13 +8399,13 @@ def _answer_gf_empty(
     if dropped and pinned:
         plural = "" if pinned == 1 else "s"
         err.print(
-            f"[yellow]Google Flights: no round trip matched {_safe_text(checks)} "
-            f"({dropped:d} rows filtered out; returns were searched for the "
+            f"[yellow]Google Flights: no round trip matched {_safe_text(checks)}"
+            f"{_safe_text(where)} ({dropped:d} rows filtered out; returns were searched for the "
             f"{pinned:d} cheapest outbound option{plural}).[/]"
         )
     elif dropped:
         err.print(
-            f"[yellow]Google Flights: no itinerary matched {_safe_text(checks)} "
+            f"[yellow]Google Flights: no itinerary matched {_safe_text(checks)}{_safe_text(where)} "
             f"({dropped:d} rows filtered out).[/]"
         )
     if answer_follows or _envelope.active():
@@ -8401,9 +8416,11 @@ def _answer_gf_empty(
         # answer belongs, and the two are indistinguishable from the exit code.
         sys.stdout.write(json.dumps([], indent=2))
     elif not dropped and cap is not None:
-        console.print(f"[yellow]Google Flights: no fare at or under {_safe_text(cap)}.[/]")
+        console.print(
+            f"[yellow]Google Flights: no fare at or under {_safe_text(cap)}{_safe_text(where)}.[/]"
+        )
     elif not dropped:
-        console.print("[yellow]Google Flights: no results.[/]")
+        console.print(f"[yellow]Google Flights: no results{_safe_text(where)}.[/]")
 
 
 def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of one Google answer, read in one place
@@ -8576,6 +8593,7 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
         _answer_gf_empty(
             dropped,
             json_out=json_out,
+            where=_on_pages_read(results),
             pinned=getattr(results, "pinned", 0),
             checks=_row_checks(legs, opts),
             cap=_page_cap_text(opts),
@@ -8609,6 +8627,7 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
         _answer_gf_empty(
             dropped,
             json_out=json_out,
+            where=_on_pages_read(results),
             pinned=getattr(results, "pinned", 0),
             checks=_row_checks(legs, opts),
             cap=_page_cap_text(opts),
@@ -8845,18 +8864,19 @@ def _paint_first_gf_table(
             err.print("[dim]…comparing with Matrix's fares…[/]")
     elif not gf and "gf_err" not in state:
         cap = _page_cap_text(opts)
+        where = _on_pages_read(gf)
         if getattr(gf, "dropped", 0):
             err.print(
                 f"[yellow]Google Flights: no itinerary matched "
-                f"{_safe_text(_row_checks(legs, opts))}; awaiting Matrix…[/]"
+                f"{_safe_text(_row_checks(legs, opts))}{_safe_text(where)}; awaiting Matrix…[/]"
             )
         elif cap is not None:
             err.print(
-                f"[yellow]Google Flights: no fare at or under {_safe_text(cap)}; "
+                f"[yellow]Google Flights: no fare at or under {_safe_text(cap)}{_safe_text(where)}; "
                 "awaiting Matrix…[/]"
             )
         else:
-            err.print("[yellow]Google Flights: no results; awaiting Matrix…[/]")
+            err.print(f"[yellow]Google Flights: no results{_safe_text(where)}; awaiting Matrix…[/]")
 
 
 async def _matrix_into(

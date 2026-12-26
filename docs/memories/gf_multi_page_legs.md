@@ -84,10 +84,16 @@ there, so only the combined page reads it.
   a worker thread no interrupt reaches: there the wait polls the task group's
   cancel (`_gflight_search`'s `cancelled`), so no further page is asked. A Ctrl-C
   during the combined page still waits out that page and its Cheapest tab.
-- A pair page that fails, for any reason, leaves the board `partial` and is
-  named on stderr, one line per reason: `Google Flights: 1 of 18 airport-pair
-  pages missing (EWR→LCY): <reason>.` It never ends the search, even beside an
-  empty combined page. A pair page with no rows is an answer.
+- A pair page that fails, for any reason, leaves the board `partial` and
+  `combined`, so the answer is not complete, and is named on stderr, one line per
+  reason: `Google Flights: 1 of 18 airport-pair pages missing (EWR→LCY):
+  <reason>.` A page served without results (`GfResultsWithheldError`) is one of
+  these: it is not read again, and the other pairs are still asked. It never ends
+  the search, even beside an empty combined page, whose answer then says `no
+  results on the pages read`. A pair page with no rows is an answer. With every
+  pair page read, the board is not `combined`.
+- Two codes Google reads as one airport (BSL and MLH) are one pair: a leg of
+  those alone reads no pair page.
 - Insight, history, facets and top-flight marks come from the combined page,
   the one that asks the user's question; the insight's cheapest is lowered to a
   cheaper merged fare, each page's to one between its own airports past 11. `dropped`, `unread` and `stop_drops` are the larger of
@@ -126,8 +132,8 @@ board that every page's filter emptied is still handed to Matrix under `auto`.
 The board is `partial` when a page is missing or the trip is round, and the
 cross-check (`--enrich`) then names no carrier absent from Google: a missing
 page's flights are not on the board, and a return into another page's airports
-was never asked. A page that answered several airport pairs marks it `combined`
-as well, which narrows the answer and names no carrier absent either
+was never asked. A page that answered several airport pairs, each not read
+alone too, marks it `combined` as well, which narrows the answer and names no carrier absent either
 ([gf_browser_rung.md](gf_browser_rung.md)). `unread`, the rows a page served that the parser could not
 read, is summed as `dropped` is, an outbound page that holds no pin included.
 So are the rows of a page missing because none of them parsed: Google served
