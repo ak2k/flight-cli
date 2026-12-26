@@ -44,6 +44,7 @@ from ._gf_errors import (
     GfConsentError,
     GfPageShapeError,
     GfPinIgnoredError,
+    GfResultsWithheldError,
     GfSearchServerError,
     GfThrottledError,
     GfTransportError,
@@ -716,6 +717,8 @@ def _classify(e: Exception) -> tuple[Cause, str]:  # noqa: PLR0911, PLR0912 — 
             return "upstream", str(e)
         case GfConsentError():
             return "consent", str(e)
+        case GfResultsWithheldError():
+            return "rejected", str(e)
         case GfPageShapeError() | GfPinIgnoredError():
             return "shape", str(e)
         case GfBrowserUnavailableError():

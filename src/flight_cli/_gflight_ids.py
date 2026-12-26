@@ -109,6 +109,7 @@ from ._gf_errors import (
     GfConsentError,
     GfPageShapeError,
     GfPinIgnoredError,
+    GfResultsWithheldError,
     GfSearchServerError,
     GfThrottledError,
     GfTransportError,
@@ -1668,6 +1669,19 @@ def _holds_flight_rows(block: Any) -> bool:
     return False
 
 
+def _is_a_withheld_board(payload: list[Any]) -> bool:
+    """Is this the `ds:1` Google serves in place of a board it declines to give?
+
+    `[[null, null, 0, "<token>"], [[8, ...]]]`, as captured 2026-12-25: two
+    entries, a list ending in a string and a list. Any other short payload is a
+    layout we have not seen."""
+    match payload:
+        case [[*_, str()], [*_]]:
+            return True
+        case _:
+            return False
+
+
 def _rows_from_ds1(payload: list[Any]) -> _Ds1Board:
     """The flight rows inlined in a `ds:1` payload, top-flights board first,
     plus where else in the payload flight rows turned up.
@@ -1680,7 +1694,8 @@ def _rows_from_ds1(payload: list[Any]) -> _Ds1Board:
     collect from the indices we read, and probe every other index for rows that
     moved. The two use different tests, on purpose — see each.
 
-    Raises GfPageShapeError when the payload cannot hold a board at all: too
+    Raises GfResultsWithheldError on the stub Google serves in place of a board
+    it declines to give, and GfPageShapeError when the payload cannot hold a board at all: too
     short to reach `[3]`, or carrying something at `[2]`/`[3]` that is neither
     absent nor row-shaped. Enumeration alone never visits a missing index, so
     without the arity check a truncated payload reads as a served empty board.
@@ -1690,6 +1705,8 @@ def _rows_from_ds1(payload: list[Any]) -> _Ds1Board:
     real board can be entirely absent — the flight-less capture carries `None`
     at both indices — so there is no index whose presence proves the page is
     intact, and a sentinel requirement would refuse pages Google still serves."""
+    if _is_a_withheld_board(payload):
+        raise GfResultsWithheldError("Google Flights served the search page without results")
     if len(payload) <= max(_DS_ROW_BLOCKS):
         raise GfPageShapeError(
             f"ds:1 decoded to {len(payload)} top-level entries, too few to hold a "
@@ -2408,7 +2425,8 @@ def _rows_from_page_html(page: PageFetch) -> Board[GFlightWithId]:
     as "no flights on this route".
 
     Refusals are typed and raised (`GfThrottledError` / `GfUpstreamStatusError`
-    / `GfSearchServerError` / `GfConsentError` / `GfPageShapeError`); a page
+    / `GfSearchServerError` / `GfConsentError` / `GfResultsWithheldError` /
+    `GfPageShapeError`); a page
     that decodes with zero rows returns an empty board, which is Google's
     authoritative answer and not retried. A row that does not parse is skipped
     and counted in the board's `unread`."""

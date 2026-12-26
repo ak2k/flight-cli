@@ -101,6 +101,16 @@ class GfSearchServerError(GfBackendError):
         super().__init__(f"Google Flights answered the search with a server error (status {code})")
 
 
+class GfResultsWithheldError(GfBackendError):
+    """Google Flights declined the search and served its page without results: a
+    200 whose `ds:1` is a two-entry stub (`_gflight_ids._is_a_withheld_board`)
+    where a board has 27 entries or more. It says nothing about the route.
+
+    A direct child of `GfBackendError` rather than of `GfPageShapeError`, for
+    `GfPinIgnoredError`'s reason. Not read again: four spaced reads of one URL
+    all returned the stub (2026-12-25)."""
+
+
 # Spelled out because the browser rung is the only transport that fails for
 # reasons outside Google (no Chrome, a locked profile), where the fix is local
 # rather than the "try the other backend" every other refusal offers.

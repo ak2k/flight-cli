@@ -31,6 +31,7 @@ from ._gf_errors import (
     GfBackendError,
     GfBrowserUnavailableError,
     GfPageShapeError,
+    GfResultsWithheldError,
     GfSearchServerError,
 )
 from ._gf_postfilter import (
@@ -378,9 +379,9 @@ def _refuse_a_wall(page: PageFetch) -> None:
     on it, with the verdicts the search path reaches on the same page.
 
     The graph is its own request, so a page whose rows moved, or whose board
-    Google answered with a server error, can still draw it: the two refusals
-    about the board are not this path's to raise."""
-    with contextlib.suppress(GfPageShapeError, GfSearchServerError):
+    Google withheld or answered with a server error, can still draw it: the
+    refusals about the board are not this path's to raise."""
+    with contextlib.suppress(GfPageShapeError, GfResultsWithheldError, GfSearchServerError):
         _rows_from_page_html(page)
 
 
