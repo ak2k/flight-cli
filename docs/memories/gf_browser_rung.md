@@ -65,9 +65,15 @@ measured there.
 
 A multi-airport board can be missing fares, even below the 300-row cap. Under
 plain `Chrome` one NYC-LON page read 214 rows on 2026-12-25, while the same
-search read one airport pair at a time gave 925 fares. No cap line prints for
-such a board and `complete` stays true, so nothing in the output says fares are
-missing. MIA,FLL-NYC read 300 rows, the cap, the same day.
+search read one airport pair at a time gave 925 fares. MIA,FLL-NYC read 300
+rows, the cap, the same day. So a board with a page that answered several
+airport pairs is `Board.combined`, set by `cli._gflight_results` from the legs.
+Each path that shows it prints `Google Flights lists several airport pairs on
+one page, which can leave out some of their fares; ...` and narrows the envelope
+(`cli._note_combined_pairs`), so `complete` is false whether or not a filter left
+rows, and the cross-check calls no carrier absent from it. A board handed to
+Matrix prints no such line. A board built from a page per pair leaves the mark
+false.
 
 On 2026-12-25 the token did not change the fares a served board listed. It had
 on 2026-10-05: on NYC-LON 2026-11-04, same URL, `Chrome` read 72 rows from
