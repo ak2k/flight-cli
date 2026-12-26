@@ -63,10 +63,10 @@ class Answers:
     `google_filtered` says the row filter removed rows from that board, which
     then cannot show a flight to be absent from Google. `google_partial` says
     the board stops short of what one search would list (a page of a search
-    asked as several missing, or a round trip's returns priced page by page),
-    so a carrier it lacks may fly where it was not asked. `stop_limit` says a
-    stop limit was sent; without one Matrix searches one flight beyond the
-    fewest a slice needs. `passengers` is the party: Google prices all of it,
+    asked as several missing, a round trip's returns priced page by page, or one
+    page for several airport pairs), so a carrier it lacks may still fly.
+    `stop_limit` says a stop limit was sent; without one Matrix searches one
+    flight beyond the fewest a slice needs. `passengers` is the party: Google prices all of it,
     while the price Matrix lists is one passenger's, rounded up. `uncapped` is
     Matrix's page before the cap, or None where it is `matrix`: a trip the cap
     cut is still one Matrix answered, and the cap cuts fares, not the flights

@@ -41,6 +41,7 @@ from flight_cli import _gf_browser as gfb
 from flight_cli import _gf_common as gfc
 from flight_cli import _gflight_ids as gfid
 from flight_cli._gf_errors import (
+    BROWSER_DEFAULT_REMEDY,
     GfBackendError,
     GfBrowserUnavailableError,
     GfPageShapeError,
@@ -179,6 +180,14 @@ class _FakePage:
     def __init__(self, outcomes: list[Any]) -> None:
         self._outcomes = outcomes
         self.gotos: list[tuple[str, str, float]] = []
+        # The User-Agent each navigation sent: the page's override, else the
+        # browser's own.
+        self.uas_at_goto: list[str] = []
+        self.ua_override: str | None = None
+        # The client hints each navigation sent, in the form the CDP override
+        # takes them: the browser's own, or those the override named, if any.
+        self.hints_at_goto: list[dict[str, Any] | None] = []
+        self.hints_override: dict[str, Any] | None = None
         self.url = ""
         # What the page does, by the call that lets it happen: every event in
         # `on_goto` fires inside the navigation and every one in `on_click`
@@ -201,6 +210,18 @@ class _FakePage:
         # it starts, so a test can tell a seed before the first goto from one after.
         self.context: _FakeContext | None = None
         self.cookies_at_goto: list[list[dict[str, Any]]] = []
+        self.closed = False
+
+    def sibling(self) -> _FakePage:
+        """Another page of the same context: its own URL, override and life, one
+        shared record of what every page sent, and the same site answering."""
+        page = _FakePage(self._outcomes)
+        page.context = self.context
+        page.gotos = self.gotos
+        page.uas_at_goto = self.uas_at_goto
+        page.hints_at_goto = self.hints_at_goto
+        page.cookies_at_goto = self.cookies_at_goto
+        return page
 
     def on(self, event: str, f: Callable[[Any], None]) -> None:
         from patchright.sync_api import Page
@@ -257,12 +278,53 @@ class _FakePage:
             # ends on the clock rather than on a spin.
             time.sleep(timeout / 1000)
 
+    def evaluate(self, expression: str) -> dict[str, Any]:
+        from patchright.sync_api import Page
+
+        inspect.signature(Page.evaluate).bind(None, expression)
+        assert "getHighEntropyValues" in expression
+        # Chrome defines `navigator.userAgentData` in a secure context alone, which
+        # the blank page a launch opens is not.
+        if (
+            self.closed
+            or self.context is None
+            or not self.url.startswith(("https://", "chrome://"))
+        ):
+            raise RuntimeError("Cannot read properties of undefined")
+        hints = {
+            "uaFullVersion" if name == "fullVersion" else name: value
+            for name, value in self.context.client_hints.items()
+        }
+        return {
+            name: value
+            for name, value in hints.items()
+            if name not in _HIGH_ENTROPY or f'"{name}"' in expression
+        }
+
+    def close(self) -> None:
+        self.closed = True
+
     def goto(self, url: str, *, wait_until: str, timeout: float) -> _FakeResponse | None:
+        if self.closed:
+            raise RuntimeError("Target page, context or browser has been closed")
+        if url.startswith("chrome://"):
+            # Chrome's own page: no request leaves the browser.
+            if self.context is not None and self.context.own_page_error is not None:
+                raise self.context.own_page_error
+            self.url = url
+            return None
         self.gotos.append((url, wait_until, timeout))
         if self.context is not None:
             self.cookies_at_goto.append(self.context.sent_to(url))
+            self.uas_at_goto.append(self.ua_override or self.context.user_agent)
+            self.hints_at_goto.append(
+                self.context.client_hints if self.ua_override is None else self.hints_override
+            )
         self.url = url
         outcome = self._outcomes[min(len(self.gotos) - 1, len(self._outcomes) - 1)]
+        if callable(outcome):
+            # What the site serves the User-Agent this navigation sent.
+            outcome = outcome(self.uas_at_goto[-1])
         # `BaseException` for the same reason as the body read: under the
         # narrower check a `KeyboardInterrupt` outcome is RETURNED as though it
         # were a response, and production then calls `.text()` on it — the fake
@@ -278,28 +340,68 @@ _HEADED_UA = (
     "(KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36"
 )
 
+_BRANDS = [("Google Chrome", "154"), ("Not/A)Brand", "8"), ("Chromium", "154")]
+# What Chrome 154 says of itself, headless or headed.
+_CLIENT_HINTS: dict[str, Any] = {
+    "architecture": "arm",
+    "bitness": "64",
+    "brands": [{"brand": b, "version": v} for b, v in _BRANDS],
+    "formFactors": ["Desktop"],
+    "fullVersion": "154.0.8037.60",
+    "fullVersionList": [{"brand": b, "version": f"{v}.0.0.0"} for b, v in _BRANDS],
+    "mobile": False,
+    "model": "",
+    "platform": "macOS",
+    "platformVersion": "26.1.0",
+    "wow64": False,
+}
+
+# The hints Chrome gives only to a caller that names them. `uaFullVersion` is the
+# override's `fullVersion`.
+_HIGH_ENTROPY = (
+    "architecture",
+    "bitness",
+    "formFactors",
+    "fullVersionList",
+    "model",
+    "platformVersion",
+    "uaFullVersion",
+    "wow64",
+)
+
 
 class _FakeCdp:
-    """A CDP session on the page: `Browser.getVersion` answers the context's
-    UA, and every command is recorded on the context."""
+    """A CDP session on one page: `Browser.getVersion` answers the context's
+    UA, a UA override holds for this page alone and replaces its client hints
+    with those it names, and every command is recorded on the context."""
 
-    def __init__(self, context: _FakeContext) -> None:
+    def __init__(self, context: _FakeContext, page: _FakePage) -> None:
         self._context = context
+        self._page = page
 
     def send(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         self._context.cdp_sent.append((method, params))
         if self._context.cdp_error is not None:
             raise self._context.cdp_error
+        if method == "Emulation.setUserAgentOverride":
+            assert params is not None
+            self._page.ua_override = params["userAgent"]
+            self._page.hints_override = params.get("userAgentMetadata")
         return {"userAgent": self._context.user_agent} if method == "Browser.getVersion" else {}
 
 
 class _FakeContext:
     def __init__(self, page: _FakePage, new_page_error: BaseException | None = None) -> None:
+        # The first page opened, made ahead of the launch so a test can script it.
         self._page = page
+        self.pages: list[_FakePage] = []
         self._new_page_error = new_page_error
         self.closed = False
         self.user_agent = _HEADED_UA
+        self.client_hints = _CLIENT_HINTS
         self.cdp_error: BaseException | None = None
+        # What a policy that blocks Chrome's own pages does to a load of one.
+        self.own_page_error: BaseException | None = None
         self.cdp_sent: list[tuple[str, dict[str, Any] | None]] = []
         # What the persistent profile already holds, and what the launch added.
         self.stored_cookies: list[dict[str, Any]] = []
@@ -348,8 +450,8 @@ class _FakeContext:
         self.added_cookies.extend(cookies)
 
     def new_cdp_session(self, page: _FakePage) -> _FakeCdp:
-        assert page is self._page
-        return _FakeCdp(self)
+        assert any(page is p for p in self.pages)
+        return _FakeCdp(self, page)
 
     def new_page(self) -> _FakePage:
         # The last step inside `_ensure_page`'s try, and the one whose failure
@@ -357,7 +459,9 @@ class _FakeContext:
         # the launch block's tail is reachable by no test.
         if self._new_page_error is not None:
             raise self._new_page_error
-        return self._page
+        page = self._page.sibling() if self.pages else self._page
+        self.pages.append(page)
+        return page
 
     def close(self) -> None:
         self.closed = True
@@ -980,13 +1084,146 @@ _HEADLESS_UA = (
 def test_a_headless_page_sends_the_plain_chrome_token(
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
-    """Red at 0062f4c, which left headless Chrome its own `HeadlessChrome` UA."""
+    """Red at 0062f4c, which left headless Chrome its own `HeadlessChrome` UA.
+    An override belongs to one page, so the second navigation is red where it
+    runs on a new page that was given none."""
     pw = _install(monkeypatch, tmp_path)
     pw.chromium._context.user_agent = _HEADLESS_UA
     with gfb.GfBrowserSession(headed=False) as session:
         session.get_html(_PAGE_URL)
-    overrides = [p for m, p in pw.chromium._context.cdp_sent if m.endswith("setUserAgentOverride")]
-    assert overrides == [{"userAgent": _HEADED_UA}]
+        session.get_html(_PAGE_URL)
+    assert _page_of(pw).uas_at_goto == [_HEADED_UA, _HEADED_UA]
+
+
+def test_an_override_on_another_page_leaves_the_search_page_its_own_token(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """Chrome scopes the override to one page. A fake that let it reach the
+    search page from another would keep the tests above green over a session
+    that overrides the wrong one."""
+    override = gfb._send_the_plain_chrome_token
+
+    def _on_another_page(context: Any, _page: Any) -> None:
+        override(context, context.new_page())
+
+    monkeypatch.setattr(gfb, "_send_the_plain_chrome_token", _on_another_page)
+    pw = _install(monkeypatch, tmp_path)
+    pw.chromium._context.user_agent = _HEADLESS_UA
+    with gfb.GfBrowserSession(headed=False) as session:
+        session.get_html(_PAGE_URL)
+    assert _page_of(pw).uas_at_goto == [_HEADLESS_UA]
+
+
+@pytest.mark.parametrize(
+    ("headed", "ua"), [(False, _HEADLESS_UA), (True, _HEADED_UA)], ids=["headless", "headed"]
+)
+def test_a_headless_page_sends_the_client_hints_a_headed_window_sends(
+    headed: bool, ua: str, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """Red at bbdf8f7 for `headless`: a UA override that names no metadata
+    empties `navigator.userAgentData` and stops every `Sec-CH-UA` header."""
+    pw = _install(monkeypatch, tmp_path)
+    pw.chromium._context.user_agent = ua
+    with gfb.GfBrowserSession(headed=headed) as session:
+        session.get_html(_PAGE_URL)
+        session.get_html(_PAGE_URL)
+    assert _page_of(pw).hints_at_goto == [_CLIENT_HINTS, _CLIENT_HINTS]
+
+
+@pytest.mark.parametrize("hint", _HIGH_ENTROPY)
+def test_a_hint_the_session_does_not_ask_for_is_not_sent(
+    hint: str, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """Chrome answers with the high-entropy hints asked for and no other. A fake
+    that answered with all of them would keep the test above green over a
+    session that asks for too few."""
+    asked = gfb._READ_HINTS_JS
+    assert asked.count(f'"{hint}"') == 1
+    monkeypatch.setattr(gfb, "_READ_HINTS_JS", asked.replace(f'"{hint}",', ""))
+    pw = _install(monkeypatch, tmp_path)
+    pw.chromium._context.user_agent = _HEADLESS_UA
+    with (
+        gfb.GfBrowserSession(headed=False) as session,
+        contextlib.suppress(GfBrowserUnavailableError),
+    ):
+        session.get_html(_PAGE_URL)
+    assert _page_of(pw).hints_at_goto != [_CLIENT_HINTS]
+
+
+def _block_the_hints_page(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> Any:
+    pw = _install(monkeypatch, tmp_path)
+    pw.chromium._context.user_agent = _HEADLESS_UA
+    pw.chromium._context.own_page_error = RuntimeError(
+        "Page.goto: net::ERR_BLOCKED_BY_ADMINISTRATOR at chrome://version/\nCall log:"
+    )
+    return pw
+
+
+def test_a_chrome_that_hides_its_client_hints_is_not_called_missing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """Chrome is installed and running, so installing it changes nothing. No
+    search page is asked for without the hints."""
+    pw = _block_the_hints_page(monkeypatch, tmp_path)
+    with pytest.raises(GfBrowserUnavailableError) as e:
+        gfb.GfBrowserSession(headed=False).get_html(_PAGE_URL)
+    assert "failed to launch" not in e.value.reason
+    assert "ERR_BLOCKED_BY_ADMINISTRATOR" in e.value.reason
+    assert "Install Chrome" not in e.value.remedy
+    assert "`--gf-headed`" in e.value.remedy
+    assert e.value.remedy.endswith(BROWSER_DEFAULT_REMEDY)
+    assert _page_of(pw).gotos == []
+    assert (pw.chromium._context.closed, pw.stopped) == (True, True)
+
+
+@pytest.mark.parametrize("answer", ["left-out", "null"])
+@pytest.mark.parametrize("hint", _CLIENT_HINTS)
+def test_no_search_page_is_asked_for_without_every_client_hint(
+    hint: str, answer: str, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """An undefined hint reaches Python as `None`."""
+    pw = _install(monkeypatch, tmp_path)
+    context = pw.chromium._context
+    context.user_agent = _HEADLESS_UA
+    partial = {name: value for name, value in _CLIENT_HINTS.items() if name != hint}
+    context.client_hints = partial if answer == "left-out" else {**partial, hint: None}
+    refusal = None
+    try:
+        gfb.GfBrowserSession(headed=False).get_html(_PAGE_URL)
+    except GfBrowserUnavailableError as e:
+        refusal = e
+    assert _page_of(pw).gotos == []
+    assert refusal is not None
+    assert ("uaFullVersion" if hint == "fullVersion" else hint) in refusal.reason
+    assert refusal.remedy == gfb._HINTS_REMEDY
+    assert (context.closed, pw.stopped) == (True, True)
+
+
+def test_explore_offers_the_window_when_chrome_hides_its_client_hints(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """Explore has no transport but Chrome, so the window is its one way on."""
+    from typer.testing import CliRunner
+
+    from flight_cli import cli
+
+    _block_the_hints_page(monkeypatch, tmp_path)
+    result = CliRunner().invoke(cli.app, ["explore", "JFK"])
+    said = " ".join(result.stderr.split())
+    assert result.exit_code == 1, result.output
+    assert "Install Chrome" not in said
+    assert "`--gf-headed`" in said
+
+
+def test_a_window_reads_no_client_hints(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """The remedy above works: a window needs no override, so no hints page."""
+    pw = _block_the_hints_page(monkeypatch, tmp_path)
+    pw.chromium._context.user_agent = _HEADED_UA
+    with gfb.GfBrowserSession(headed=True) as session:
+        session.get_html(_PAGE_URL)
+    assert _page_of(pw).hints_at_goto == [_CLIENT_HINTS]
 
 
 @pytest.mark.parametrize(
@@ -997,7 +1234,10 @@ def test_a_headless_page_sends_the_plain_chrome_token(
             _HEADLESS_UA,
             [
                 ("Browser.getVersion", None),
-                ("Emulation.setUserAgentOverride", {"userAgent": _HEADED_UA}),
+                (
+                    "Emulation.setUserAgentOverride",
+                    {"userAgent": _HEADED_UA, "userAgentMetadata": _CLIENT_HINTS},
+                ),
             ],
         ),
         (False, _HEADED_UA, [("Browser.getVersion", None)]),
@@ -1014,8 +1254,7 @@ def test_the_plain_chrome_token_is_set_once_and_only_where_it_is_missing(
 ) -> None:
     """Red at 0062f4c, which gave a headed window the `HeadlessChrome` token and
     left a headless page its own. Set once at launch, on the page every later
-    navigation reuses. A UA that already says `Chrome` is not overridden, since
-    an override stops Chrome sending its `Sec-CH-UA` headers."""
+    navigation reuses. A UA that already says `Chrome` needs no override."""
     pw = _install(monkeypatch, tmp_path)
     pw.chromium._context.user_agent = ua
     with gfb.GfBrowserSession(headed=headed) as session:

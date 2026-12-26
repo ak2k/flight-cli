@@ -2251,8 +2251,11 @@ class Board[T](list[T]):
     `separate_hidden` counts the separate-ticket itineraries a search asked to
     hide, and `separate_failed` is why the Cheapest tab, where those are listed,
     went unread. `capped_at` maps a currency to the highest fare on a page
-    priced in it that stopped at Google's row cap (`_ROW_CAP`): every fare in
-    that currency at or below it is listed, and a dearer one may be missing.
+    priced in it that stopped at Google's row cap (`_ROW_CAP`): a dearer one may
+    be missing, and every fare in that currency at or below it is listed unless
+    the board is `combined`. `combined` is set by the caller that knows the
+    search's airports: a page on the board answered several airport pairs, and
+    such a page can leave out fares a page for one of them lists.
     Empty when no page stopped there. A round trip carries the lowest of its
     outbound page's and its return pages' in each currency, and a board
     showing the Cheapest tab's separate tickets the lower of its own and the
@@ -2289,6 +2292,7 @@ class Board[T](list[T]):
         self.unread = unread
         self.capped_at: dict[str, float] = dict(capped_at or {})
         self.stop_drops: StopDrops | None = None
+        self.combined = False
         self.separate_hidden = separate_hidden
         self.separate_failed = separate_failed
         self.stopped = stopped

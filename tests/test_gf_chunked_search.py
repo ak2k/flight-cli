@@ -976,7 +976,7 @@ def _matrix_only_reasons(result: Result) -> list[list[str]]:
 @pytest.mark.parametrize(
     ("refused", "unread", "reasons"),
     [
-        pytest.param(False, 0, ["carrier_absent_google"], id="every-page"),
+        pytest.param(False, 0, ["not_on_google"], id="every-page"),
         pytest.param(True, 0, ["not_on_google"], id="a-page-missing"),
         pytest.param(False, 1, ["google_unread"], id="every-page-unread"),
         pytest.param(True, 1, ["google_unread"], id="a-page-missing-unread"),
@@ -986,7 +986,8 @@ def test_the_cross_check_calls_no_carrier_absent_from_a_board_missing_a_page(
     monkeypatch: pytest.MonkeyPatch, refused: bool, unread: int, reasons: list[str]
 ) -> None:
     """ZZ1 flies BOS-FCO, a pair only page 2 asks, so with that page refused
-    Google's board cannot show ZZ absent, as one the row filter cut cannot.
+    Google's board cannot show ZZ absent, as one the row filter cut cannot. Nor
+    can it with every page read, since each answered 24 pairs or more at once.
     Rows the answering pages served unread win over both, as they do on one
     page: the trip may be one of them."""
     second: Page = (_EX6_FROM[:4], _EX6_TO[7:])
@@ -1118,11 +1119,11 @@ _EX6_PAGE_2: Page = (_EX6_FROM[:4], _EX6_TO[7:])
 
 
 @pytest.mark.parametrize(
-    ("refuse", "ret", "pages", "complete"),
+    ("refuse", "ret", "pages"),
     [
-        pytest.param(None, False, [1, 2, 3, 4], True, id="every-page"),
-        pytest.param(_EX6_PAGE_2, False, [1, 3, 4], False, id="a-page-refused"),
-        pytest.param(None, True, [1, 2, 3, 4], False, id="round-trip"),
+        pytest.param(None, False, [1, 2, 3, 4], id="every-page"),
+        pytest.param(_EX6_PAGE_2, False, [1, 3, 4], id="a-page-refused"),
+        pytest.param(None, True, [1, 2, 3, 4], id="round-trip"),
     ],
 )
 def test_the_envelope_carries_every_pages_rows_insight_history_and_facets(
@@ -1130,13 +1131,11 @@ def test_the_envelope_carries_every_pages_rows_insight_history_and_facets(
     refuse: Page | None,
     ret: bool,
     pages: list[int],
-    complete: bool,
 ) -> None:
     """A leg asked as several pages reaches the envelope as one page does: the
     merged rows in `results`, and each page's insight, history and facets, in
-    page order, the facets labeled with their page's airports. A page that did
-    not answer narrows the answer, and so does a round trip, whose returns fly
-    back between their own page's airports."""
+    page order, the facets labeled with their page's airports. Each page answers
+    several airport pairs, so the answer is never complete."""
 
     def _refused(page: Page) -> Exception | None:
         return GfUpstreamStatusError(503) if page == refuse else None
@@ -1149,7 +1148,7 @@ def test_the_envelope_carries_every_pages_rows_insight_history_and_facets(
     )
     google = _Priced(_EX6_PAIRS, refuse=_refused)
     env = _envelope_of(_search(monkeypatch, google, *args, "--format", "envelope", ret=ret))
-    assert (env["backend"], env["complete"]) == ("gflight", complete)
+    assert (env["backend"], env["complete"]) == ("gflight", False)
     assert [r["row"] for r in _rows(env)] == doc
     assert [i["typical_low"] for i in env["insight"]] == [200.0 + n for n in pages]
     assert [h["points"][0]["price"] for h in env["price_history"]] == [400.0 + n for n in pages]

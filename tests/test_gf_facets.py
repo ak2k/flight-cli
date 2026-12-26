@@ -228,7 +228,7 @@ def test_a_page_without_the_block_states_none(capture: str) -> None:
 
 @pytest.mark.parametrize(("one", "other"), _RUNG_PAIRS)
 def test_both_reads_of_one_search_state_the_same_facets(one: str, other: str) -> None:
-    """The curated, token and Chrome reads serve different rows for one search
+    """The plain, token and Chrome reads serve different rows for one search
     (72 and 300 on NYC-LON) and one block."""
     first = _parsed(_ds1_text(f"rung_parity/{one}")).facets
     second = _parsed(_ds1_text(f"rung_parity/{other}")).facets
