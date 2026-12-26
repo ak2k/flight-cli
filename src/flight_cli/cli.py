@@ -7403,6 +7403,7 @@ def _gflight_search(
         stopped=whole.stop or split.stop,
     )
     merged.combined = not whole_pairs
+    merged.pages_missing = merged.partial or separate_failed is not None
     merged.stop_drops = max(totals.stop_drops, pair_totals.stop_drops, key=lambda d: d.rows)
     if len(whole.pages) == 1:
         for b in boards:
@@ -8364,9 +8365,9 @@ def _return_checks_google_skips(legs: tuple[Leg, ...]) -> str | None:
 
 
 def _on_pages_read(board: list[Any]) -> str:
-    """What bounds a statement that an empty `board` holds no fare: nothing, or
-    the pages read where it is `partial`, since a missing page may hold one."""
-    return " on the pages read" if getattr(board, "partial", False) else ""
+    """What bounds a statement that an empty `board` holds no fare: nothing, or the
+    pages read where one is missing (`Board.pages_missing`), since it may hold one."""
+    return " on the pages read" if getattr(board, "pages_missing", False) else ""
 
 
 def _answer_gf_empty(

@@ -2263,7 +2263,8 @@ class Board[T](list[T]):
     be missing. It says nothing of a cheaper one. `combined` is set by the caller
     that knows the search's airports: a page on the board answered several airport
     pairs, which can leave out fares a page for one of them lists, and not every
-    pair's own page was read beside it.
+    pair's own page was read beside it. `pages_missing` is set where a page the
+    search needed went unread, so an empty board speaks only of the pages read.
     Empty when no page stopped there. A round trip carries the lowest of its
     outbound page's and its return pages' in each currency, and a board
     showing the Cheapest tab's separate tickets the lower of its own and the
@@ -2303,6 +2304,7 @@ class Board[T](list[T]):
         self.separate_capped_at: dict[str, float] = {}
         self.stop_drops: StopDrops | None = None
         self.combined = False
+        self.pages_missing = False
         self.separate_hidden = separate_hidden
         self.separate_failed = separate_failed
         self.stopped = stopped
