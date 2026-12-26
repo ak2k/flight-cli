@@ -18,8 +18,9 @@ from conftest import _answering, _page
 from flight_cli import _gflight_ids as gfid
 from flight_cli import cli
 from flight_cli._gf_common import PageFetch
+from flight_cli._metro import METRO_MEMBERS
 from test_envelope import _envelope_of
-from test_gf_chunked_search import _DEP, _EAST, _flat, _Google, _search
+from test_gf_chunked_search import _DEP, _EAST, Page, _codes, _flat, _Google, _search
 from test_gf_rung_parity import _ds1
 
 if TYPE_CHECKING:
@@ -40,17 +41,28 @@ def _said(env: dict[str, Any]) -> list[str]:
     return [n.removesuffix(_LINE).strip() for n in env["notes"] if n.endswith(_LINE)]
 
 
-def _replay(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Rung 1's GET answering with the board Google served that search."""
+def _replay(monkeypatch: pytest.MonkeyPatch) -> list[Page]:
+    """Rung 1's GET answering with the board Google served that search, and with no
+    flights for a pair that has no capture. Returns the pages asked, as they are asked."""
+    asked: list[Page] = []
 
     def one_call(filters: Any, *, currency: str = "USD", cheapest: bool = False) -> Any:
-        del currency, cheapest
+        del currency
         leg = filters.flight_segments[0]
-        name = "ds1_ewr_lgw_curated" if len(leg.departure_airport) == 1 else "ds1_nyc_lon_curated"
+        page: Page = (_codes(leg.departure_airport), _codes(leg.arrival_airport))
+        if not cheapest:
+            asked.append(page)
+        if page == (("EWR",), ("LGW",)):
+            name = "ds1_ewr_lgw_curated"
+        elif len(page[0]) * len(page[1]) > 1:
+            name = "ds1_nyc_lon_curated"
+        else:
+            return gfid.Board()
         ds1 = _answering(_ds1(name), origin=None, destination=None, date=leg.travel_date)
         return gfid._rows_from_page_html(PageFetch(_page(ds1), "https://www.google.com/", 200))
 
     monkeypatch.setattr(gfid, "_one_call", one_call)
+    return asked
 
 
 @pytest.mark.parametrize(
@@ -72,7 +84,7 @@ def test_a_search_over_pairs_not_read_alone_is_not_complete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """EWR-LGW alone lists six TAP rows, and the page for several pairs none."""
-    _replay(monkeypatch)
+    asked = _replay(monkeypatch)
     argv = ["search", "--cash-only", "--no-google-url", "--no-matrix-url", origin, destination]
     result = CliRunner().invoke(
         cli.app, [*argv, "--dep", _DEP.isoformat(), *routing, "-n", "300", *_ENVELOPE]
@@ -80,6 +92,9 @@ def test_a_search_over_pairs_not_read_alone_is_not_complete(
     env = _envelope_of(result)
     assert sum(len(c["rows"]) for c in env["results"]) == rows
     assert (env["complete"], _said(env)) == (complete, [] if complete else ["Google Flights"])
+    alone = sorted((o, d) for (o, *more), (d, *others) in asked if not more and not others)
+    pairs = [(o, d) for o in METRO_MEMBERS["NYC"] for d in METRO_MEMBERS["LON"]]
+    assert alone == {"NYC": sorted(pairs), "EWR": [("EWR", "LGW")]}.get(origin, [])
 
 
 _SURFACES: dict[str, tuple[bool, tuple[str, ...], list[str]]] = {
