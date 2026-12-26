@@ -20,7 +20,12 @@ from conftest import capture_err
 from flight_cli import _gf_browser as gfb
 from flight_cli import _gflight_ids as gfid
 from flight_cli import cli
-from flight_cli._gf_errors import GfThrottledError, GfUpstreamStatusError
+from flight_cli._gf_errors import (
+    GfBackendError,
+    GfThrottledError,
+    GfTransportError,
+    GfUpstreamStatusError,
+)
 from flight_cli._metro import GF_PAIR_WORKERS, MAX_GF_PAIR_PAGES, METRO_MEMBERS, gf_leg_pairs
 from flight_cli.domain import Leg, SearchOptions
 from test_gf_chunked_search import (
@@ -362,6 +367,41 @@ def test_chrome_reads_the_pair_pages_one_at_a_time_on_one_session(
     assert asked == [*whole, *(_pair(o, d) for o, d in _PAIRS)]
 
 
+def test_a_transport_failure_after_a_throttle_still_moves_the_pages_left_to_chrome(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The network fails one page in flight once the throttle has stopped the rest."""
+    down = _pair("JFK", "LHR")
+    stopped = threading.Event()
+    record = cli._PageAsk._stopped
+
+    def recorded(self: cli._PageAsk, i: int, e: GfBackendError) -> None:
+        record(self, i, e)
+        stopped.set()
+
+    def refuse(page: Page) -> Exception | None:
+        if page == _WHOLE:
+            return None
+        if page == down:
+            assert stopped.wait(5)
+            return GfTransportError("connection reset")
+        return GfThrottledError("rate-limited")
+
+    chrome = _Google(_PAIRS)
+
+    def browser(filters: Any, *, headed: bool, **kw: Any) -> gfid.Board[gfid.GFlightWithId]:
+        del headed
+        return chrome(filters, **kw)
+
+    monkeypatch.setattr(cli._PageAsk, "_stopped", recorded)
+    monkeypatch.setattr(gfid, "_one_call_browser", browser)
+    buf = capture_err(monkeypatch)
+    board = _board(monkeypatch, _all_workers_first(_Google(_PAIRS, refuse=refuse)), "auto")
+    assert [p for p, _ in chrome.calls] == [_pair(o, d) for o, d in _PAIRS if _pair(o, d) != down]
+    assert board.partial
+    assert "1 of 18 airport-pair pages missing (JFK→LHR)" in _flat(buf.getvalue())
+
+
 def test_what_describes_the_search_comes_from_the_combined_page(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -400,6 +440,30 @@ def test_an_insight_no_row_is_priced_in_the_currency_of_is_kept(
         return gfid.Board(google(filters, **kw), insight=insight)
 
     assert _board(monkeypatch, call).insight == insight
+
+
+def test_each_of_two_combined_pages_insights_takes_its_own_pairs_lower_fare(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pairs = [(o, "LAX") for o in _EAST]
+    cheap = _pair(_EAST[0], "LAX")
+    google = _Google(
+        pairs,
+        fare=lambda i: 200.0 + i,
+        added=lambda page: [_row(999, _DEP, _EAST[0], "LAX", 90.0)] if page == cheap else [],
+    )
+
+    def call(filters: Any, **kw: Any) -> gfid.Board[gfid.GFlightWithId]:
+        whole = len(_asked(filters)[0]) > 1
+        insight = gfid.PriceInsight(200.0, 150.0, 400.0, "USD") if whole else None
+        return gfid.Board(google(filters, **kw), insight=insight)
+
+    monkeypatch.setattr(gfid, "_one_call", call)
+    board = cli._gflight_search(
+        (Leg(origins=_EAST, destinations=("LAX",), date=_DEP),), SearchOptions(), 10
+    )
+    assert isinstance(board, gfid.Board)
+    assert [i.cheapest for i in board.page_insights] == [90.0, 200.0]
 
 
 def test_a_missing_pair_page_keeps_the_combined_pages_cap(monkeypatch: pytest.MonkeyPatch) -> None:
