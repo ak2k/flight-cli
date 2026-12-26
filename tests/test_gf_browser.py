@@ -209,6 +209,18 @@ class _FakePage:
         # it starts, so a test can tell a seed before the first goto from one after.
         self.context: _FakeContext | None = None
         self.cookies_at_goto: list[list[dict[str, Any]]] = []
+        self.closed = False
+
+    def sibling(self) -> _FakePage:
+        """Another page of the same context: its own URL, override and life, one
+        shared record of what every page sent, and the same site answering."""
+        page = _FakePage(self._outcomes)
+        page.context = self.context
+        page.gotos = self.gotos
+        page.uas_at_goto = self.uas_at_goto
+        page.hints_at_goto = self.hints_at_goto
+        page.cookies_at_goto = self.cookies_at_goto
+        return page
 
     def on(self, event: str, f: Callable[[Any], None]) -> None:
         from patchright.sync_api import Page
@@ -272,15 +284,21 @@ class _FakePage:
         assert "getHighEntropyValues" in expression
         # Chrome defines `navigator.userAgentData` in a secure context alone, which
         # the blank page a launch opens is not.
-        if self.context is None or not self.url.startswith(("https://", "chrome://")):
+        if (
+            self.closed
+            or self.context is None
+            or not self.url.startswith(("https://", "chrome://"))
+        ):
             raise RuntimeError("Cannot read properties of undefined")
         hints = dict(self.context.client_hints)
         return {"uaFullVersion": hints.pop("fullVersion"), **hints}
 
     def close(self) -> None:
-        self.url = ""
+        self.closed = True
 
     def goto(self, url: str, *, wait_until: str, timeout: float) -> _FakeResponse | None:
+        if self.closed:
+            raise RuntimeError("Target page, context or browser has been closed")
         if url.startswith("chrome://"):
             # Chrome's own page: no request leaves the browser.
             self.url = url
@@ -330,7 +348,7 @@ _CLIENT_HINTS: dict[str, Any] = {
 
 
 class _FakeCdp:
-    """A CDP session on the page: `Browser.getVersion` answers the context's
+    """A CDP session on one page: `Browser.getVersion` answers the context's
     UA, a UA override holds for this page alone and replaces its client hints
     with those it names, and every command is recorded on the context."""
 
@@ -351,7 +369,9 @@ class _FakeCdp:
 
 class _FakeContext:
     def __init__(self, page: _FakePage, new_page_error: BaseException | None = None) -> None:
+        # The first page opened, made ahead of the launch so a test can script it.
         self._page = page
+        self.pages: list[_FakePage] = []
         self._new_page_error = new_page_error
         self.closed = False
         self.user_agent = _HEADED_UA
@@ -405,7 +425,7 @@ class _FakeContext:
         self.added_cookies.extend(cookies)
 
     def new_cdp_session(self, page: _FakePage) -> _FakeCdp:
-        assert page is self._page
+        assert any(page is p for p in self.pages)
         return _FakeCdp(self, page)
 
     def new_page(self) -> _FakePage:
@@ -414,10 +434,9 @@ class _FakeContext:
         # the launch block's tail is reachable by no test.
         if self._new_page_error is not None:
             raise self._new_page_error
-        # One object stands for every page opened, so a test reads all the
-        # navigations in one place; a new page starts without an override.
-        self._page.ua_override = self._page.hints_override = None
-        return self._page
+        page = self._page.sibling() if self.pages else self._page
+        self.pages.append(page)
+        return page
 
     def close(self) -> None:
         self.closed = True
