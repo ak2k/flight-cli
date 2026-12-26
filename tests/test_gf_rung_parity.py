@@ -536,8 +536,8 @@ def _cap_lines(text: str) -> list[str]:
 def test_a_capped_board_says_where_it_stops_once(
     fmt: tuple[str, ...], gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Red at the base, which printed no line. A note in the envelope;
-    `complete` is false because one page answered every NYC-LON pair."""
+    """Red at the base, which printed no line. A note in the envelope, not a
+    narrowing."""
     gf_session(_answered("ds1_nyc_lon_token"))
     monkeypatch.setattr(cli, "_run_matrix_path", _no_matrix)
     result = CliRunner().invoke(cli.app, _search("--fast", *fmt), env={"COLUMNS": "250"})
@@ -545,7 +545,7 @@ def test_a_capped_board_says_where_it_stops_once(
     assert _cap_lines(" ".join(result.stderr.split())) == [_CAP_LINE]
     if fmt[-1:] == ("envelope",):
         env = json.loads(result.stdout)
-        assert (env["backend"], env["complete"]) == ("gflight", False)
+        assert (env["backend"], env["complete"]) == ("gflight", True)
         assert _cap_lines(" ".join(env["notes"])) == [_CAP_LINE]
 
 
@@ -635,7 +635,7 @@ def test_a_capped_board_the_routing_emptied_still_names_its_cap(
     result = CliRunner().invoke(cli.app, argv)
     assert result.exit_code == 0, result.output
     env = json.loads(result.stdout)
-    assert (env["backend"], env["complete"], env["results"][0]["rows"]) == ("gflight", False, [])
+    assert (env["backend"], env["complete"], env["results"][0]["rows"]) == ("gflight", True, [])
     assert _cap_lines(" ".join(result.stderr.split())) == [_CAP_LINE]
     assert _cap_lines(" ".join(env["notes"])) == [_CAP_LINE]
 
@@ -714,7 +714,7 @@ def test_the_cross_check_document_names_the_cap_of_a_board_the_routing_emptied(
         env = json.loads(result.stdout)
         assert (env["backend"], env["complete"], env["results"][0]["rows"]) == (
             "gflight",
-            False,
+            True,
             [],
         )
         assert _cap_lines(" ".join(env["notes"])) == [_CAP_LINE]

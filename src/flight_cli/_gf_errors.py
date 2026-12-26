@@ -37,6 +37,13 @@ class GfThrottledError(GfBackendError):
     usually fast; callers may retry shortly or fall back to Matrix."""
 
 
+class GfPageBudgetError(GfBackendError):
+    """A Google page this search did not ask for, since it loads as many as it may.
+
+    Google declined nothing: typed as a refusal so that the page is named and
+    narrows the answer as one Google refused does."""
+
+
 class GfTransportError(GfBackendError):
     """Google Flights could not be REACHED — the retries for it are spent.
 

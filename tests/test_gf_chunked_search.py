@@ -176,7 +176,7 @@ def _no_backoff(monkeypatch: pytest.MonkeyPatch) -> None:  # pyright: ignore[rep
 
 def _search(
     monkeypatch: pytest.MonkeyPatch,
-    google: _Google,
+    google: Callable[..., gfid.Board[gfid.GFlightWithId]],
     origin: str,
     destination: str,
     *extra: str,
@@ -730,8 +730,9 @@ def test_a_paged_board_counts_every_pages_rows_over_the_stop_ceiling(
     monkeypatch: pytest.MonkeyPatch, ret: bool
 ) -> None:
     """12 origins to LAX is two pages, and each page's outbounds hold one
-    one-stop row. Under `--stops 0` the one line counts both, a round trip's
-    included though `-n 3` pins nothing on page 1. Red at the merge: the paged
+    one-stop row. Under `--stops 0` the one line counts both on a round trip,
+    though `-n 3` pins nothing on page 1; on a one-way it counts the one on
+    each of the 12 pair pages. Red at the merge: the paged
     board carried no count, so no line printed."""
     google = _Google(
         [(o, "LAX") for o in _EAST],
@@ -756,10 +757,11 @@ def test_a_paged_board_counts_every_pages_rows_over_the_stop_ceiling(
         ret=ret,
     )
     assert result.exit_code == 0, result.output
-    assert len(google.calls) == (2 + 3 if ret else 2)
+    assert len(google.calls) == (2 + 3 if ret else 2 + len(_EAST))
     assert {page for page, pin in google.calls if pin is not None} <= {(_EAST[6:], ("LAX",))}
     over = (
-        "Google Flights returned 2 rows over the stop ceiling it was asked for (0); "
+        f"Google Flights returned {2 if ret else 12} rows over the stop ceiling "
+        "it was asked for (0); "
         "they are not shown."
     )
     assert _flat(buf.getvalue()).count(over) == 1, buf.getvalue()
@@ -902,7 +904,7 @@ def test_a_paged_table_prices_a_party_as_its_total(monkeypatch: pytest.MonkeyPat
         "3",
     )
     assert result.exit_code == 0, result.output
-    assert len(google.calls) == 2
+    assert len(google.calls) == 2 + len(_EAST)
     assert "total (2 travelers)" in result.stdout, result.stdout
 
 

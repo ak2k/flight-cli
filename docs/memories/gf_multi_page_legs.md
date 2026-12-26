@@ -1,10 +1,10 @@
-# GF airport sets over several pages: legs over 11 airports, merged boards, paged round-trip pins, `calendar --fast -d` ranges, `search --split`
+# GF airport sets over several pages: legs over 11 airports, a page per airport pair, merged boards, paged round-trip pins, `calendar --fast -d` ranges, `search --split`
 
 One Google answer built from several page loads: a leg over 11 airports split
 into pages, how the pages' rows merge, what a paged round trip costs, a refused
 page, one price graph per trip length, and `search --split`'s two one-way
 tickets. Read before touching `_metro.gf_leg_pages` / `gf_pages_refusal`,
-`cli._merged_boards`, `cli._union_pins`, `cli._PageAsk`,
+`cli._gflight_search`, `cli._merged_boards`, `cli._union_pins`, `cli._PageAsk`,
 `_gf_calgraph.page_budget_blocker`, or `cli._graph_range_document`.
 
 ## One answer from several Google pages
@@ -57,6 +57,71 @@ then its kept outbounds'). Each return is priced within its own page's airports:
 of JFK and back into IAD, an origin of another page, is not asked. A paged
 round trip that answers prints one dim stderr line saying so.
 
+**A one-way over 2 to 18 airport pairs also reads one page per pair**
+(`cli._gflight_search`, `_metro.gf_leg_pairs`). Google's page for several
+airports leaves fares out, not only above its row cap. Measured 2026-12-25,
+one-way 2027-02-10, default board: NYC-LON listed 214 fares over 7 pairs on the
+combined page and 925 over 12 on the pair pages, which held every combined fare
+and priced 11 shared itineraries lower and 2 higher. MIA,FLL-NYC listed 300
+(the cap) against 435, and the combined page held 4 the pair pages did not. So
+both are read and merged as above, one row per itinerary at its lowest price.
+The lowest fare was the same both ways on each. The Cheapest tab added nothing
+there, so only the combined page reads it.
+
+- One such search loads at most `MAX_GF_SEARCH_PAGES` = 20 pages, a page asked
+  again counted once, and the booking page `--sellers` opens after it included.
+  Every combined page is asked and a page is kept for each pair, and the combined
+  pages' Cheapest tabs take what is left (`_gflight_ids.tab_room`), in the order
+  they are asked: with 17 airports to one, two combined pages and one tab, the
+  second page's where the first page failed; with 18, no tab. `--sellers` takes
+  one page more: NYC-LON then reads no tab, and 18 airports to one leaves out the
+  last pair's page. A tab left out is named on the separate-ticket line, a pair
+  on the missing-pairs line, and the answer is not complete.
+
+- The combined page, or pages past 11 airports, goes first. Where none answers,
+  the search is refused, or goes to Matrix, as it does without pairs: a wall, a
+  consent page or a changed layout would meet each pair page too, at up to 3
+  GETs a page. Where one of two answers, the other is named and the pairs are
+  still asked; where neither does, both are named, an untyped error included
+  (`_further_board`). A stop leaves every pair unasked.
+- Pair pages are read 8 at a time (`GF_PAIR_WORKERS`) on rung 1. One
+  `shared_throttle_ladder` and one pause window cover the whole search, so the
+  pairs get what the combined pages and their tabs left of the ladder. Chrome reads them
+  one at a time, because a session belongs to its thread and two cannot hold
+  the profile; `auto` moves the pages a throttle left there. Measured on another
+  machine outside the ladder: 19 pages in 2.2 s with 8 workers, no throttle in
+  92 reads. Several such searches back to back are not measured. A process at
+  its thread limit reads the pairs on the workers it could start, and with none
+  names every pair as not read.
+- The workers are daemon threads the caller waits for on an event, so a Ctrl-C
+  does not wait out a GET or a ladder's sleep. The default search asks Google on
+  a worker thread no interrupt reaches: there the wait polls the task group's
+  cancel (`_gflight_search`'s `cancelled`), so no further page is asked. A Ctrl-C
+  during the combined page still waits out that page and its Cheapest tab.
+- A pair page that fails, for any reason, leaves the board `partial` and
+  `combined`, so the answer is not complete, and is named on stderr, one line per
+  reason: `Google Flights: 1 of 18 airport-pair pages missing (EWR→LCY):
+  <reason>.` A page served without results (`GfResultsWithheldError`) is one of
+  these: it is not read again, and the other pairs are still asked. It never ends
+  the search, even beside an empty combined page, whose answer then says `no
+  results on the pages read`, as do the envelope's `results` note and the line
+  that hands a filtered search to Matrix (`Board.pages_missing`). A pair page with no rows is an answer. With every
+  pair page read, the board is not `combined`.
+- Two codes Google reads as one airport (BSL and MLH) are one: the pairs, the
+  pages and each page's rows go by the names Google is asked for
+  (`cli._google_airports`), and a leg of those alone reads no pair page. Matrix
+  is sent the codes as typed.
+- Insight, history, facets and top-flight marks come from the combined page,
+  the one that asks the user's question; the insight's cheapest is lowered to a
+  cheaper merged fare, each page's to one between its own airports past 11. Where
+  the row filter leaves the combined page no fare, its range is kept and the
+  cheapest is the pair pages' (`Board.served_insight`). `dropped`, `unread` and `stop_drops` are the larger of
+  the combined and pair totals, since most rows are on both. The combined page's
+  row cap is reported only while a pair page is missing.
+- Past 18 pairs, on a round trip, with several cabins and for the one-ways of
+  `--split` and a multi-city search, no pair page is read. `MAX_GF_PAGES` is
+  another bound: it limits how a leg over 11 airports is split.
+
 **A refused page is named and the other pages still answer.** `cli._PageAsk`
 asks the pages in order. A page Google refuses (a 503, a page-shape change,
 consent) is named on stderr with its number and airports, `Google Flights page
@@ -86,8 +151,8 @@ board that every page's filter emptied is still handed to Matrix under `auto`.
 The board is `partial` when a page is missing or the trip is round, and the
 cross-check (`--enrich`) then names no carrier absent from Google: a missing
 page's flights are not on the board, and a return into another page's airports
-was never asked. A page that answered several airport pairs marks it `combined`
-as well, which narrows the answer and names no carrier absent either
+was never asked. A page that answered several airport pairs, each not read
+alone too, marks it `combined` as well, which narrows the answer and names no carrier absent either
 ([gf_browser_rung.md](gf_browser_rung.md)). `unread`, the rows a page served that the parser could not
 read, is summed as `dropped` is, an outbound page that holds no pin included.
 So are the rows of a page missing because none of them parsed: Google served

@@ -44,6 +44,8 @@ Tab then offers the values of `--cabin`, `--sort`, `--backend`, `--format`,
 # Plain cash search → Google Flights (fast, broad coverage).
 # Airport sets and metro codes (JFK,EWR or NYC) stay there too; a leg over
 # Google's 11 airports a page is asked as several pages (up to 8) and merged.
+# A one-way over 2 to 18 airport pairs also reads one page per pair, which lists
+# fares the combined page leaves out.
 flight search JFK LHR --dep 2026-08-15 --return 2026-08-22
 
 # A carrier or alliance, a maximum duration, a layover bound, one time-of-day

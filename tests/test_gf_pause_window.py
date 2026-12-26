@@ -14,9 +14,10 @@ Google's error lasts `_CLEAR` virtual seconds from each page's first read.
 from __future__ import annotations
 
 import contextvars
+import json
 import threading
 import time
-from typing import Any
+from typing import Any, override
 
 import pytest
 from typer.testing import CliRunner
@@ -35,22 +36,27 @@ _SCHEDULE = list(gfid._SERVER_ERROR_PAUSES_S)
 
 
 class _ThreadTime:
-    """`time` with one virtual clock per thread."""
+    """`time` with one virtual clock per thread. A thread's starts at the time of
+    the thread this was made on, which waits for the threads it starts."""
 
     def __init__(self) -> None:
+        self.home = threading.get_ident()
         self.lock = threading.Lock()
         self.now: dict[int, float] = {}
         self.sleeps: dict[int, list[float]] = {}
 
     def monotonic(self) -> float:
         with self.lock:
-            return self.now.get(threading.get_ident(), 0.0)
+            return self._at(threading.get_ident())
+
+    def _at(self, thread: int) -> float:
+        return self.now.get(thread, self.now.get(self.home, 0.0))
 
     def sleep(self, seconds: float) -> None:
         me = threading.get_ident()
         with self.lock:
             self.sleeps.setdefault(me, []).append(seconds)
-            self.now[me] = self.now.get(me, 0.0) + seconds
+            self.now[me] = self._at(me) + seconds
 
     def __getattr__(self, name: str) -> Any:
         return getattr(time, name)
@@ -192,7 +198,8 @@ def test_each_cabin_reads_its_board_through_an_error_its_pauses_outlast(
     """`search NYC LON --dep D --backend gflight --fast [--cabin
     economy,business]`, every cabin's page erring for `_CLEAR` virtual seconds.
     Green at the base for one cabin; red there for two, whose second cabin was
-    refused with a server error after pauses of `[0.0, 0.0]`."""
+    refused with a server error after pauses of `[0.0, 0.0]`. One cabin's 18 pair
+    pages are asked after its combined page, when the error is over."""
     gf_session(_error_page())
     clock = _ThreadTime()
     session = _LockstepSession(clock, 2 if cabins else 1, _answered("ds1_nyc_lon_token"))
@@ -203,7 +210,39 @@ def test_each_cabin_reads_its_board_through_an_error_its_pauses_outlast(
     stderr = " ".join(result.stderr.split())
     assert result.exit_code == 0, stderr
     assert "server error" not in stderr, stderr
-    assert sorted(clock.sleeps.values()) == [_SCHEDULE] * (2 if cabins else 1), clock.sleeps
+    pauses = list(clock.sleeps.values())
+    assert pauses == [_SCHEDULE] * len(pauses), clock.sleeps
+    assert len(pauses) == (2 if cabins else 1), clock.sleeps
+
+
+def test_a_pair_page_erring_after_the_window_closed_is_named_and_not_waited_for(
+    gf_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The combined page's error spends the search's 8 s, so a pair page that
+    then errs for `_CLEAR` seconds of its own is read again without a pause."""
+    gf_session(_error_page())
+    clock = _ThreadTime()
+
+    class _EachThreadErrs(_LockstepSession):
+        @override
+        def get(self, _url: str, **_kw: object) -> _FakeResponse:
+            combined = threading.get_ident() == clock.home
+            ok = clock.monotonic() >= (_CLEAR if combined else sum(_SCHEDULE) + _CLEAR)
+            return _FakeResponse(text=self.board if ok else self.error)
+
+    session = _EachThreadErrs(clock, 1, _answered("ds1_nyc_lon_token"))
+    monkeypatch.setattr(gfid, "get_client", lambda: _LockstepClient(session))
+    monkeypatch.setattr(gfid, "time", clock)
+    result = CliRunner().invoke(cli.app, _search("--fast", "--format", "envelope"))
+    assert result.exit_code == 0, result.output
+    assert clock.sleeps.pop(clock.home) == _SCHEDULE
+    assert not any(s for sleeps in clock.sleeps.values() for s in sleeps), clock.sleeps
+    env = json.loads(result.stdout)
+    assert env["complete"] is False
+    assert env["results"][0]["rows"]
+    missing = [n for n in env["notes"] if "18 of 18 airport-pair pages missing" in n]
+    assert len(missing) == 1
+    assert "Google Flights answered with a server error" in missing[0]
 
 
 def test_a_pause_asked_after_the_window_closed_is_zero_not_negative(

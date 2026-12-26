@@ -17,6 +17,7 @@ Commands:
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import importlib.metadata
 import json
 import math
@@ -24,6 +25,7 @@ import os
 import re
 import shlex
 import sys
+import threading
 from dataclasses import asdict, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -91,6 +93,7 @@ from ._gf_errors import (
     GfBackendError,
     GfBrowserUnavailableError,
     GfConsentError,
+    GfPageBudgetError,
     GfPageShapeError,
     GfPinIgnoredError,
     GfResultsWithheldError,
@@ -101,9 +104,12 @@ from ._gf_errors import (
     GfUpstreamStatusError,
 )
 from ._metro import (
+    GF_PAIR_WORKERS,
     MAX_GF_LEG_AIRPORTS,
+    MAX_GF_SEARCH_PAGES,
     expand_airports,
     gf_leg_pages,
+    gf_leg_pairs,
     gf_leg_refusal,
     gf_pages_refusal,
 )
@@ -6579,8 +6585,8 @@ def _note_row_cap(
     `cabin` labels a cabin's.
 
     A plain line, not a narrowing, so the envelope carries it as a note and
-    `complete` keeps its meaning: every fare at or below the cap is on the
-    board, unless its page answered several airport pairs, which
+    `complete` keeps its meaning. It says only what the cap cut: a page for
+    several airport pairs can also leave out a fare below the cap, which
     `_note_combined_pairs` says."""
     from ._gflight_ids import (  # noqa: PLC0415 — fli, ~95 ms
         _ROW_CAP,  # pyright: ignore[reportPrivateUsage] — the cap `capped_at` was read against
@@ -6600,14 +6606,18 @@ def _note_row_cap(
 
 
 def _combines_pairs(legs: tuple[Leg, ...]) -> bool:
-    """Whether one page for `legs` answers several airport pairs on any leg,
-    counting the airports the page is asked for: MLH is asked for as BSL."""
+    """Whether one page for `legs` answers several airport pairs on any leg."""
+    return any(
+        len(_google_airports(codes)) > 1 for lg in legs for codes in (lg.origins, lg.destinations)
+    )
+
+
+def _google_airports(codes: Iterable[str]) -> tuple[str, ...]:
+    """The airports a Google page is asked for by `codes`, each once and by the
+    name its rows carry: MLH is asked for as BSL."""
     from .fli_bridge import fli_airport  # noqa: PLC0415 — fli
 
-    def several(codes: tuple[str, ...]) -> bool:
-        return len({fli_airport(a).name for a in expand_airports(codes)}) > 1
-
-    return any(several(lg.origins) or several(lg.destinations) for lg in legs)
+    return tuple(dict.fromkeys(fli_airport(a).name for a in expand_airports(codes)))
 
 
 def _note_combined_pairs(
@@ -6618,8 +6628,9 @@ def _note_combined_pairs(
     of: _envelope.Backend | None = "gflight",
 ) -> None:
     """One stderr line, and a narrowing, when a page on the board answered several
-    airport pairs (`Board.combined`): it can leave out fares at any price, so
-    neither the rows shown nor a filter that left none is the whole answer.
+    airport pairs, not each read alone too (`Board.combined`): it can leave out
+    fares at any price, so neither the rows shown nor a filter that left none is
+    the whole answer.
     Called beside `_note_row_cap`, whose `cabin` and `one_way` it takes. `of` is
     the backend whose answer is narrower (`_envelope.narrow`)."""
     if not getattr(results, "combined", False):
@@ -6700,7 +6711,8 @@ def _search_stop(board: Any) -> GfBackendError | None:
 
 
 class _PageAsk:
-    """The pages of one search, asked in order, and what each one met.
+    """The pages of one search, asked in order, and what each one met. Pair pages
+    are asked side by side (`_ask_pairs`): one in flight at a stop still answers.
 
     A refusal of one page's URL is that page's own, so the pages after it are
     still asked. A throttle, a spent transport ladder or a dead browser is not
@@ -6764,6 +6776,17 @@ class _PageAsk:
         self.stopped_at = i
         self.stop = e
 
+    def reopen(self) -> list[int]:
+        """Lift a throttle's stop, and return the pages it left unserved for the
+        caller to ask again on another rung."""
+        again = {i for i, e in self.failed.items() if isinstance(e, GfThrottledError)}
+        for i in again:
+            del self.failed[i]
+        again |= self.unasked
+        self.unasked.clear()
+        self.stopped_at = self.stop = None
+        return sorted(again)
+
     def tab_refusal(self, tabs: dict[int, GfBackendError]) -> GfBackendError | None:
         """The refusal the one tab line says, of the pages' refused tabs `tabs`:
         the first page's, but a stop no page line names goes ahead of it. Every
@@ -6800,9 +6823,23 @@ class _PageAsk:
         if rows:
             return
         if self.failed:
-            raise self.failed[min(self.failed)]
+            first = self.failed[min(self.failed)]
+            raise first if (cause := _untyped_cause(first)) is None else cause
         if self.unasked and self.stop is not None:
             raise self.stop
+
+
+def _untyped_cause(e: GfBackendError) -> BaseException | None:
+    """The error `_query_failed` typed as `e`, or None for a refusal of Google's."""
+    return e.__cause__ if type(e) is GfBackendError else None
+
+
+def _missing_because(asked: _PageAsk, e: GfBackendError) -> str:
+    """Why the page that met `e` is missing, with no full stop."""
+    if _untyped_cause(e) is not None:
+        return f"the query failed: {_safe_text(e)}"
+    rung = _rung_reached(asked.gf_mode)
+    return _gf_refusal(e, transport=rung, bags=asked.bags).note.removesuffix(".")
 
 
 def _report_pages(asked: _PageAsk) -> None:
@@ -6817,8 +6854,7 @@ def _report_pages(asked: _PageAsk) -> None:
             skipped, pins = asked.short[i]
             count = f"; {skipped:d} of {pins:d} return boards skipped"
         if e is not None:
-            rung = _rung_reached(asked.gf_mode)
-            why = _gf_refusal(e, transport=rung, bags=asked.bags).note.removesuffix(".")
+            why = _missing_because(asked, e)
         elif i in asked.answered:
             why = (
                 f"its returns were not asked after page {(asked.stopped_at or 0) + 1:d} "
@@ -7112,6 +7148,394 @@ def _gflight_pages(  # noqa: PLR0915 — one pass over the pages, an arm per way
     return merged
 
 
+class _PageTotals(NamedTuple):
+    """What a set of one-way pages counted beside their rows, summed."""
+
+    dropped: int
+    unread: int
+    stop_drops: StopDrops
+
+
+def _page_totals(boards: Sequence[Board[Any]], asked: _PageAsk) -> _PageTotals:
+    from ._gf_postfilter import StopDrops  # noqa: PLC0415 — GF-only
+    from ._gflight_ids import (  # noqa: PLC0415 — fli, ~95 ms
+        _PageUnreadError,  # pyright: ignore[reportPrivateUsage] — the refusal that counts rows
+    )
+
+    drops = StopDrops()
+    for board in boards:
+        _add_stop_drops(drops, board.stop_drops)
+    refused = (e.unread for e in asked.failed.values() if isinstance(e, _PageUnreadError))
+    return _PageTotals(
+        sum(b.dropped for b in boards), sum(b.unread for b in boards) + sum(refused), drops
+    )
+
+
+class _SearchCancelledError(Exception):
+    """The caller of a search no longer wants its answer."""
+
+
+def _never() -> bool:
+    return False
+
+
+# How long `_on_threads` can take to see that its caller was cancelled.
+_CANCEL_POLL_S = 0.05
+
+
+def _on_threads(
+    work: Callable[[int], object],
+    count: int,
+    *,
+    workers: int,
+    cancelled: Callable[[], bool] = _never,
+) -> RuntimeError | None:
+    """Run `work(0)` to `work(count - 1)`, `workers` at a time, each thread under
+    a copy of the caller's context, so all of them share its throttle ladder and
+    its search.
+
+    Daemon threads, waited for on an event: a Ctrl-C ends the wait at once, and
+    the process then exits without joining a thread that is in a GET or asleep
+    between two rungs of the ladder. An interrupt reaches the main thread alone,
+    so a caller on another one passes `cancelled`, which ends the wait with
+    `_SearchCancelledError`. The first exception a `work` raises ends the run and
+    is raised here. A process at its thread limit runs every `work` on the threads
+    it could start; with none, no `work` runs and the refusal is returned."""
+    todo = iter(range(count))
+    lock = threading.Lock()
+    done = threading.Event()
+    raised: list[BaseException] = []
+    running = wanted = min(workers, count)
+    started = 0
+    refused: RuntimeError | None = None
+
+    def run() -> None:
+        nonlocal running
+        try:
+            while not done.is_set():
+                with lock:
+                    i = next(todo, None)
+                if i is None:
+                    break
+                work(i)
+        except BaseException as e:  # noqa: BLE001 — raised again on the caller's thread
+            raised.append(e)
+            done.set()
+        with lock:
+            running -= 1
+            if not running:
+                done.set()
+
+    try:
+        for _ in range(wanted):
+            worker = threading.Thread(
+                target=contextvars.copy_context().run, args=(run,), daemon=True
+            )
+            try:
+                worker.start()
+            except RuntimeError as e:
+                refused = e
+                break
+            started += 1
+        with lock:
+            running -= wanted - started
+            if not running:
+                done.set()
+        while not done.wait(_CANCEL_POLL_S):
+            if cancelled():
+                raise _SearchCancelledError
+    finally:
+        done.set()
+    if raised:
+        raise raised[0]
+    return None if started else refused
+
+
+def _query_failed(e: Exception) -> GfBackendError:
+    """Untyped `e` as a page's refusal, which `_missing_because` words by its cause."""
+    failure = GfBackendError(str(e) or type(e).__name__)
+    failure.__cause__ = e
+    return failure
+
+
+def _further_board(
+    page: tuple[Leg, ...],
+    opts: SearchOptions,
+    top_n: int,
+    gf_mode: GfTransportMode,
+    headed: bool,
+    *,
+    separate_tickets: SeparateTickets = "off",
+) -> Board[Any]:
+    """`_page_board` for one page of several. Any failure is typed, so that it is
+    named as that page's and the others are still asked."""
+    try:
+        return _page_board(page, opts, top_n, gf_mode, headed, separate_tickets=separate_tickets)
+    except (GfBackendError, typer.Exit, typer.Abort):
+        raise
+    except Exception as e:
+        raise _query_failed(e) from e
+
+
+def _ask_pairs(
+    asked: _PageAsk,
+    read: Callable[[tuple[Leg, ...], GfTransportMode], Board[Any]],
+    *,
+    cancelled: Callable[[], bool] = _never,
+) -> list[Board[Any]]:
+    """Every pair page's board, in pair order, those that failed left on `asked`.
+
+    `GF_PAIR_WORKERS` pages at once on rung 1, on the caller's throttle ladder. On
+    Chrome one at a time on this thread, since a session belongs to its thread
+    and two cannot hold the profile. On `auto` a throttle the shared ladder
+    could not clear moves the pages it left to Chrome, as it moves any other
+    page. A page already failed on `asked` is not read. Every other one fails
+    where no worker could start. `_SearchCancelledError` once `cancelled`."""
+    from ._gflight_ids import escalate, escalated  # noqa: PLC0415 — fli
+
+    boards: dict[int, Board[Any]] = {}
+
+    def ask(i: int, mode: GfTransportMode) -> None:
+        if cancelled():
+            raise _SearchCancelledError
+        if (board := asked.ask(i, partial(read, asked.pages[i], mode))) is not None:
+            boards[i] = board
+
+    left = [i for i in range(len(asked.pages)) if i not in asked.failed]
+    if asked.gf_mode != TRANSPORT_BROWSER and not escalated():
+        first = left
+        refused = _on_threads(
+            lambda n: ask(first[n], TRANSPORT_HTTP),
+            len(first),
+            workers=GF_PAIR_WORKERS,
+            cancelled=cancelled,
+        )
+        if refused is not None:
+            asked.failed.update(dict.fromkeys(left, _query_failed(refused)))
+        left = []
+        # Not `asked.stop`: a page in flight at the throttle can meet a stop of
+        # its own after it.
+        throttled = any(isinstance(e, GfThrottledError) for e in asked.failed.values())
+        if asked.gf_mode != TRANSPORT_HTTP and throttled:
+            escalate()
+            left = asked.reopen()
+    for i in left:
+        ask(i, asked.gf_mode)
+    return [boards[i] for i in sorted(boards)]
+
+
+def _report_pairs(asked: _PageAsk) -> None:
+    """One stderr line per reason a pair page is missing, naming its pairs."""
+    missing: dict[str, list[str]] = {}
+    for i in sorted({*asked.failed, *asked.unasked}):
+        e = asked.failed.get(i)
+        if e is None:
+            why = "not asked after another page stopped the search"
+        else:
+            why = _missing_because(asked, e)
+        leg = asked.pages[i][0]
+        missing.setdefault(why, []).append(f"{leg.origins[0]}→{leg.destinations[0]}")
+    for why, pairs in missing.items():
+        err.print(
+            f"[yellow]Google Flights: {len(pairs):d} of {len(asked.pages):d} airport-pair "
+            f"pages missing ({_safe_text(', '.join(pairs))}): {why}.[/]"
+        )
+
+
+def _page_limit(*, sellers: bool) -> str:
+    """The bound a page was left out for, as a clause."""
+    counted = ", the seller lookup included" if sellers else ""
+    return f"one search loads at most {MAX_GF_SEARCH_PAGES:d} Google pages{counted}"
+
+
+def _tabs_unread(
+    combined: dict[int, Board[Any]], *, pages: int, sellers: bool
+) -> dict[int, GfBackendError]:
+    """Why each combined page's Cheapest tab went unread: Google refused it, or the
+    search had no room for it, said once for every tab of the `pages` left out."""
+    tabs = {i: b.separate_failed for i, b in combined.items() if b.separate_failed is not None}
+    if left_out := [i for i, e in tabs.items() if isinstance(e, GfPageBudgetError)]:
+        whose = f"those of {len(left_out):d} of the {pages:d} combined pages"
+        unasked = GfPageBudgetError(
+            f"{_page_limit(sellers=sellers)}, which left no room for "
+            f"{whose if pages > 1 else 'them'}"
+        )
+        tabs.update(dict.fromkeys(left_out, unasked))
+    return tabs
+
+
+def _without_top_marks(r: Any) -> Any:
+    """One-way row `r` with no top-flight mark on any of its listings."""
+    others = tuple(replace(o, top_flight=False) for o in r.others)
+    return replace(r, top_flight=False, others=others)
+
+
+def _gflight_search(
+    legs: tuple[Leg, ...],
+    opts: SearchOptions,
+    top_n: int,
+    gf_mode: GfTransportMode = TRANSPORT_HTTP,
+    gf_headed: bool = False,
+    *,
+    separate_tickets: SeparateTickets = "off",
+    sellers: bool = False,
+    cancelled: Callable[[], bool] = _never,
+) -> list[Any]:
+    """`_gflight_results`, and on a one-way leg of 2 to `MAX_GF_PAIR_PAGES`
+    airport pairs also one page per pair, merged with it (`_merged_boards`).
+
+    Google's page for several airports leaves out itineraries and prices some
+    higher than a pair's own page does, and lists a few the pair pages do not, so
+    both are read. The combined page, or pages where the leg needs more than one,
+    is asked first, and where none answers the search is refused as it is without
+    the pairs: a wall, a consent page or a changed layout would meet each of them
+    too. A pair page that fails is named on stderr and leaves the board `partial`
+    and `combined`; with every pair page read it is not `combined`.
+
+    What describes the search as asked comes from the combined page alone: the
+    price insight, history and facets, the top-flight marks and the Cheapest
+    tab. A row on both kinds of page is counted on both, so `dropped`, `unread`
+    and `stop_drops` are the larger of the two totals, not their sum.
+
+    The search loads at most `MAX_GF_SEARCH_PAGES`, the booking page the caller
+    opens after it for `sellers` included. Past that a Cheapest tab goes unread
+    first, then a pair page, and each is named.
+
+    `cancelled` ends the pair pages, those in flight included, with
+    `_SearchCancelledError`."""
+    # One airport under two codes is one, in the pairs, the pages and their rows.
+    origins, destinations = (
+        (_google_airports(legs[0].origins), _google_airports(legs[0].destinations))
+        if len(legs) == 1
+        else ((), ())
+    )
+    pairs = gf_leg_pairs(origins, destinations)
+    if not pairs:
+        return _gflight_results(
+            legs, opts, top_n, gf_mode, gf_headed, separate_tickets=separate_tickets
+        )
+    from ._gflight_ids import (  # noqa: PLC0415 — fli, ~95 ms
+        Board,
+        lowest_caps,
+        shared_throttle_ladder,
+        tab_room,
+    )
+
+    bags = opts.bags is not None
+    leg = legs[0].model_copy(update={"origins": origins, "destinations": destinations})
+    whole = _PageAsk(_gf_pages((leg,)), gf_mode=gf_mode, bags=bags)
+    split = _PageAsk(
+        [(leg.model_copy(update={"origins": o, "destinations": d}),) for o, d in pairs],
+        gf_mode=gf_mode,
+        bags=bags,
+    )
+    room = MAX_GF_SEARCH_PAGES - len(whole.pages) - sellers
+    split.failed.update(
+        dict.fromkeys(range(room, len(pairs)), GfPageBudgetError(_page_limit(sellers=sellers)))
+    )
+    combined: dict[int, Board[Any]] = {}
+    paired: list[Board[Any]] = []
+    with _browser_scope(gf_mode), shared_throttle_ladder(), tab_room(room - len(pairs)):
+        for i, page in enumerate(whole.pages):
+            board = whole.ask(
+                i,
+                partial(
+                    _further_board if len(whole.pages) > 1 else _page_board,
+                    page,
+                    opts,
+                    top_n,
+                    gf_mode,
+                    gf_headed,
+                    separate_tickets=separate_tickets,
+                ),
+            )
+            if board is not None:
+                combined[i] = board
+        if not combined:
+            if len(whole.pages) > 1:
+                whole.report()
+            whole.raise_if_empty([])
+        if whole.stop is None:
+            paired = _ask_pairs(
+                split,
+                lambda page, mode: _further_board(page, opts, top_n, mode, gf_headed),
+                cancelled=cancelled,
+            )
+        else:
+            split.unasked.update(range(len(pairs)))
+    boards = list(combined.values())
+    separate_failed = whole.tab_refusal(
+        _tabs_unread(combined, pages=len(whole.pages), sellers=sellers)
+    )
+    whole.report()
+    _report_pairs(split)
+    unmarked = [Board([_without_top_marks(r) for r in b]) for b in paired]
+    rows = _merged_boards([*boards, *unmarked], currency=opts.currency or "USD")
+    if whole.failed or whole.unasked:
+        whole.raise_if_empty(rows)
+    totals = _page_totals(boards, whole)
+    pair_totals = _page_totals(paired, split)
+    # A fare above the combined page's cap is on its pair's page, which has a cap
+    # of its own, unless that page is missing.
+    caps = [b.capped_at for b in paired]
+    whole_pairs = not (split.failed or split.unasked)
+    caps += [b.separate_capped_at if whole_pairs else b.capped_at for b in boards]
+    merged = Board(
+        rows,
+        dropped=max(totals.dropped, pair_totals.dropped),
+        partial=bool(whole.failed or whole.unasked) or not whole_pairs,
+        unread=max(totals.unread, pair_totals.unread),
+        separate_hidden=sum(b.separate_hidden for b in boards),
+        separate_failed=separate_failed,
+        capped_at=lowest_caps(*caps),
+        stopped=whole.stop or split.stop,
+    )
+    merged.combined = not whole_pairs
+    merged.pages_missing = merged.partial or separate_failed is not None
+    merged.stop_drops = max(totals.stop_drops, pair_totals.stop_drops, key=lambda d: d.rows)
+    if len(whole.pages) == 1:
+        for b in boards:
+            merged.insight = _restated_insight(b, rows)
+            merged.history, merged.facets = b.history, b.facets
+    else:
+        restated = (
+            _restated_insight(b, _rows_between(rows, whole.pages[i][0]))
+            for i, b in combined.items()
+        )
+        merged.page_insights = tuple(ins for ins in restated if ins is not None)
+        merged.page_histories = tuple(b.history for b in boards if b.history is not None)
+        merged.page_facets = tuple(b.facets for b in boards if b.facets is not None)
+    return merged
+
+
+def _rows_between(rows: Iterable[Any], leg: Leg) -> list[Any]:
+    """The one-way `rows` that fly from an origin of `leg` to a destination of it."""
+    return [
+        r
+        for r in rows
+        if r.flight.legs[0].departure_airport.name in leg.origins
+        and r.flight.legs[-1].arrival_airport.name in leg.destinations
+    ]
+
+
+def _restated_insight(board: Board[Any], rows: Iterable[Any]) -> PriceInsight | None:
+    """`board`'s insight with its cheapest lowered to the cheapest of one-way `rows`
+    in its currency, since a pair page can undercut the page it was read from.
+    Where a filter left `board` no fare, the cheapest of `rows` alone against the
+    range Google gave, or None without one."""
+    insight = board.insight or board.served_insight
+    if insight is None:
+        return None
+    fares = [
+        r.flight.price
+        for r in rows
+        if r.flight.price is not None and r.flight.currency == insight.currency
+    ]
+    if board.insight is not None:
+        fares.append(insight.cheapest)
+    return replace(insight, cheapest=min(fares)) if fares else None
+
+
 def _add_stop_drops(total: StopDrops, page: StopDrops | None) -> None:
     """Add one page's stop-ceiling count to `total`. Every page is asked for
     the one ceiling the search names."""
@@ -7265,6 +7689,8 @@ def _record_google_cabin(
         return
     if served and getattr(served, "partial", False):
         _envelope.narrow(of="gflight")
+    if not results and (where := _on_pages_read(served)):
+        _envelope.explain("results", f"no itinerary{where}")
     _note_google_unread(cabin, served)
     printed: list[Any] = json.loads(json.dumps(_gflight_json_document(results, bags), default=str))
     rows: list[_envelope.ResultRow] = []
@@ -7847,6 +8273,8 @@ def _gf_refusal(  # noqa: PLR0911, PLR0912 — one return per refusal type; see 
                 f"[yellow]Google Flights answered with a server error (status {code}).[/] "
                 f"Retry later, or {remedy}.",
             )
+        case GfPageBudgetError():
+            return _GfRefusal(_safe_text(e), f"[yellow]{_safe_text(e)}.[/] {remedy_opening}.")
         case GfResultsWithheldError():
             return _GfRefusal(
                 "Google Flights served the page without results",
@@ -8033,10 +8461,17 @@ def _return_checks_google_skips(legs: tuple[Leg, ...]) -> str | None:
     return _join_reasons(names) or "the routing"
 
 
+def _on_pages_read(board: list[Any]) -> str:
+    """What bounds a statement that an empty `board` holds no fare: nothing, or the
+    pages read where one is missing (`Board.pages_missing`), since it may hold one."""
+    return " on the pages read" if getattr(board, "pages_missing", False) else ""
+
+
 def _answer_gf_empty(
     dropped: int,
     *,
     json_out: bool,
+    where: str = "",
     pinned: int = 0,
     checks: str = "the routing",
     cap: str | None = None,
@@ -8052,6 +8487,7 @@ def _answer_gf_empty(
     reason names it, because the outbounds it did not pin may have matching
     returns that were never searched. `cap` names the price cap the page was
     asked for, if it was, so a board it served empty says no fare is under it.
+    `where` bounds each of these reasons (`_on_pages_read`).
 
     `answer_follows` says another writer gives this run's stdout after this:
     the award renderer (the document under `--format json`, the whole answer
@@ -8061,13 +8497,13 @@ def _answer_gf_empty(
     if dropped and pinned:
         plural = "" if pinned == 1 else "s"
         err.print(
-            f"[yellow]Google Flights: no round trip matched {_safe_text(checks)} "
-            f"({dropped:d} rows filtered out; returns were searched for the "
+            f"[yellow]Google Flights: no round trip matched {_safe_text(checks)}"
+            f"{_safe_text(where)} ({dropped:d} rows filtered out; returns were searched for the "
             f"{pinned:d} cheapest outbound option{plural}).[/]"
         )
     elif dropped:
         err.print(
-            f"[yellow]Google Flights: no itinerary matched {_safe_text(checks)} "
+            f"[yellow]Google Flights: no itinerary matched {_safe_text(checks)}{_safe_text(where)} "
             f"({dropped:d} rows filtered out).[/]"
         )
     if answer_follows or _envelope.active():
@@ -8078,9 +8514,11 @@ def _answer_gf_empty(
         # answer belongs, and the two are indistinguishable from the exit code.
         sys.stdout.write(json.dumps([], indent=2))
     elif not dropped and cap is not None:
-        console.print(f"[yellow]Google Flights: no fare at or under {_safe_text(cap)}.[/]")
+        console.print(
+            f"[yellow]Google Flights: no fare at or under {_safe_text(cap)}{_safe_text(where)}.[/]"
+        )
     elif not dropped:
-        console.print("[yellow]Google Flights: no results.[/]")
+        console.print(f"[yellow]Google Flights: no results{_safe_text(where)}.[/]")
 
 
 def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of one Google answer, read in one place
@@ -8106,22 +8544,18 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
     rps: float | None = None,
     impersonate: str | None = None,
     separate_tickets: SeparateTickets = "off",
-) -> int | None:
+) -> bool:
     """Google Flights path: build fli filter → query → render. Single-leg or round-trip.
 
-    Returns None once it has answered. The one answer it does not give itself:
-    when the routing filter emptied Google's board and `matrix_fallback` is set,
-    it prints nothing and returns how many rows the filter dropped, for the
-    caller to hand the search to Matrix with that reason. A party with an
-    infant that Google served no rows at all is handed on the same way, with
-    its own note and a return of 0: Google has answered a route with flights
-    with an empty board for any infant. Not handed on, that empty answer
-    carries a note saying so and `matrix_remedy`, how to ask Matrix. With
-    `hand_off_failure` set, a query that fails is handed on as well: the reason
-    is said here, on stderr, in the words the enriched table uses for it, and
-    the return is 0 so the caller adds none of its own. An award search the
-    filter left with separate-ticket rows alone is handed on the same way. A
-    failure that is not handed on exits 1 with stdout empty.
+    Returns whether the search is handed to Matrix instead of answered, the reason
+    said here on stderr: with `matrix_fallback` set, where the row filter emptied
+    Google's board, left an award search separate-ticket rows alone, or Google
+    served no rows at all to a party with an infant, since it has answered a
+    route with flights with an empty board for any infant. Not handed on, that
+    last empty answer carries a note saying so and `matrix_remedy`, how to ask
+    Matrix. With `hand_off_failure` set, a query that fails is handed on as well,
+    in the words the enriched table uses for it. A failure that is not handed on
+    exits 1 with stdout empty.
 
     An empty board that is not handed on still runs the awards when `run_pp`
     is set, so the document an awards run writes has one shape whatever
@@ -8166,13 +8600,14 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
         # answerable while the process still holds the driver, and on this arm
         # the navigation runs on the thread the signal is delivered to.
         with interrupt_guard():
-            results = _gflight_results(
+            results = _gflight_search(
                 legs,
                 opts,
                 top_n,
                 gf_mode,
                 gf_headed,
                 separate_tickets="off" if unchecked else separate_tickets,
+                sellers=sellers,
             )
     except GfBackendError as e:
         refusal = _gf_refusal(e, transport=_rung_reached(gf_mode), bags=opts.bags is not None)
@@ -8181,7 +8616,7 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
             # the full stop its remedy carries and every other refusal's does not.
             note = refusal.note.removesuffix(".")
             err.print(f"[dim]Using Matrix: {note}.[/]")
-            return 0
+            return True
         err.print(refusal.message)
         raise typer.Exit(1) from e
     except (typer.Exit, typer.Abort):  # an orderly exit is not a failure
@@ -8190,11 +8625,12 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
         if hand_off_failure:
             note = f"Google Flights query failed: {_safe_text(e)}".removesuffix(".")
             err.print(f"[dim]Using Matrix: {note}.[/]")
-            return 0
+            return True
         err.print(f"[red]Google Flights query failed:[/] {_safe_text(e)}")
         raise typer.Exit(1) from e
 
     dropped: int = getattr(results, "dropped", 0)
+    where = _on_pages_read(results)
     # Said before the hand-off below: shown or read, these itineraries could
     # have answered a search that now goes to Matrix.
     _note_separate_tickets(
@@ -8214,18 +8650,25 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
             _note_google_unread(opts.cabin, results)
             if infant_board:
                 err.print(
-                    "[dim]Using Matrix: Google Flights served no rows for a party with an "
-                    "infant.[/]"
+                    f"[dim]Using Matrix: Google Flights served no rows{_safe_text(where)} for "
+                    "a party with an infant.[/]"
                 )
-            return dropped
+            else:
+                err.print(
+                    "[dim]Using Matrix: no Google Flights itinerary matched "
+                    f"{_safe_text(_row_checks(legs, opts))}{_safe_text(where)} "
+                    f"({dropped:d} rows filtered out).[/]"
+                )
+            return True
         # The award table matches one-ticket rows, so a board of separate-ticket
         # rows alone answers an award search no better than an empty one.
         if run_pp and all(_separately_ticketed(r) for r in results):
             _note_google_unread(opts.cabin, results)
             err.print(
                 "[dim]Using Matrix: no one-ticket Google Flights itinerary matched "
-                f"{_safe_text(_row_checks(legs, opts))} ({dropped:d} rows filtered out). "
-                f"Awards are matched to one-ticket rows; {len(results):d} "
+                f"{_safe_text(_row_checks(legs, opts))}{_safe_text(where)} "
+                f"({dropped:d} rows filtered out). Awards are matched to one-ticket rows; "
+                f"{len(results):d} "
                 + (
                     "itinerary on separate tickets did match, and --cash-only lists it."
                     if len(results) == 1
@@ -8233,12 +8676,13 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
                 )
                 + "[/]"
             )
-            return 0
+            return True
     if infant_board:
         _envelope.narrow(of="gflight")
         err.print(
-            "[yellow]Google Flights served no rows for a party with an infant, as it has "
-            f"on routes with flights. For Matrix's answer, {_safe_text(matrix_remedy)}.[/]"
+            f"[yellow]Google Flights served no rows{_safe_text(where)} for a party with an "
+            "infant, as it has on routes with flights. For Matrix's answer, "
+            f"{_safe_text(matrix_remedy)}.[/]"
         )
     _pin_cap_note(legs=legs, top_n=top_n)
     _note_other_currencies(results, opts.currency or "USD")
@@ -8253,6 +8697,7 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
         _answer_gf_empty(
             dropped,
             json_out=json_out,
+            where=where,
             pinned=getattr(results, "pinned", 0),
             checks=_row_checks(legs, opts),
             cap=_page_cap_text(opts),
@@ -8286,6 +8731,7 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
         _answer_gf_empty(
             dropped,
             json_out=json_out,
+            where=where,
             pinned=getattr(results, "pinned", 0),
             checks=_row_checks(legs, opts),
             cap=_page_cap_text(opts),
@@ -8307,7 +8753,7 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
         # Matrix's answer is empty.
         if run_pp:
             run_awards(results, fli_results_to_search_result(results))
-        return None
+        return False
 
     # `-n` is one number for everything the user can act on. Google's page
     # serves its whole board whatever count is asked of it, so the
@@ -8367,7 +8813,7 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
             )
             _record_split_ticket(ticket, opts.bags)
         if not run_pp:
-            return None
+            return False
     elif json_out and not run_pp:
         out = _gflight_json_document(results, opts.bags)
         if verify_row is not None:
@@ -8379,7 +8825,7 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
                 rps=rps,
                 impersonate=impersonate,
             )
-            return None
+            return False
         if split:
             doc: Any = _with_split_ticket(
                 out,
@@ -8397,7 +8843,7 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
         else:
             doc = out
         sys.stdout.write(json.dumps(doc, indent=2, default=str))
-        return None
+        return False
 
     # `not json_out` as well as `not awards_only`: the early return above fires
     # only with awards OFF, so with them on the document is written further
@@ -8467,7 +8913,7 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
         )
     if verify_row is not None:
         _print_verified(results[verify_row - 1], verify_row, opts, rps=rps, impersonate=impersonate)
-    return None
+    return False
 
 
 def _paint_first_gf_table(
@@ -8522,18 +8968,19 @@ def _paint_first_gf_table(
             err.print("[dim]…comparing with Matrix's fares…[/]")
     elif not gf and "gf_err" not in state:
         cap = _page_cap_text(opts)
+        where = _on_pages_read(gf)
         if getattr(gf, "dropped", 0):
             err.print(
                 f"[yellow]Google Flights: no itinerary matched "
-                f"{_safe_text(_row_checks(legs, opts))}; awaiting Matrix…[/]"
+                f"{_safe_text(_row_checks(legs, opts))}{_safe_text(where)}; awaiting Matrix…[/]"
             )
         elif cap is not None:
             err.print(
-                f"[yellow]Google Flights: no fare at or under {_safe_text(cap)}; "
-                "awaiting Matrix…[/]"
+                f"[yellow]Google Flights: no fare at or under {_safe_text(cap)}"
+                f"{_safe_text(where)}; awaiting Matrix…[/]"
             )
         else:
-            err.print("[yellow]Google Flights: no results; awaiting Matrix…[/]")
+            err.print(f"[yellow]Google Flights: no results{_safe_text(where)}; awaiting Matrix…[/]")
 
 
 async def _matrix_into(
@@ -8894,8 +9341,8 @@ def _answer_cross_check_document(
         # Google has served an infant no rows on a route with flights, so its
         # empty board is not the route's answer.
         infant = (
-            "Google Flights served no rows for a party with an infant, as it has on routes "
-            "with flights"
+            f"Google Flights served no rows{_on_pages_read(state['gf'])} for a party with an "
+            "infant, as it has on routes with flights"
         )
         _envelope.narrow()
         _envelope.explain(
@@ -9364,14 +9811,18 @@ def _run_enriched_path(  # noqa: PLR0912, PLR0915 — one weave's outcome arms, 
         with _browser_scope(gf_mode):
             gf: list[Any]
             try:
-                gf = _gflight_results(
+                gf = _gflight_search(
                     legs,
                     opts,
                     top_n,
                     gf_mode,
                     gf_headed,
                     separate_tickets="off" if unchecked else separate_tickets,
+                    sellers=sellers,
+                    cancelled=lambda: weave.cancel_called,
                 )
+            except _SearchCancelledError:
+                return
             except (typer.Exit, typer.Abort):  # an orderly exit is not a failure
                 raise
             except Exception as e:  # noqa: BLE001 - reported below; Matrix may still succeed
@@ -12730,7 +13181,7 @@ def search(  # noqa: PLR0912, PLR0915 — one branch per flag that refuses or re
         # --split prices the one-ways after the round trip's search returns; one
         # scope held across both keeps them on a single Chrome.
         with search_escalation(), _browser_scope(gf_mode) if split else contextlib.nullcontext():
-            unmatched = _run_gflight_path(
+            handed_on = _run_gflight_path(
                 no_cache=_resolve_no_cache(no_cache),
                 legs=legs,
                 opts=opts,
@@ -12759,13 +13210,8 @@ def search(  # noqa: PLR0912, PLR0915 — one branch per flag that refuses or re
                 impersonate=impersonate,
                 separate_tickets=separate,
             )
-        if unmatched is None:
+        if not handed_on:
             return
-        if unmatched:
-            err.print(
-                f"[dim]Using Matrix: no Google Flights itinerary matched "
-                f"{_safe_text(_row_checks(legs, opts))} ({unmatched:d} rows filtered out).[/]"
-            )
 
     split_ticket: dict[str, Any] | None = None
     if beside_matrix and per_slice:

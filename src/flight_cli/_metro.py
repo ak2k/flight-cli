@@ -6,7 +6,8 @@ table: `fli_bridge` and `links` build the Google request and the pinned link;
 `cli` counts members the same way, for example in the backend picker, the link
 caveats and the calendar grid gates; `_calendar_split` fans a multi-airport
 calendar out into one Matrix query per member-airport pair. `cli` also asks the
-award providers one query per member-airport pair. `_gf_postfilter` reads it
+award providers one query per member-airport pair. `gf_leg_pairs` lists the
+pairs a one-way asks Google one page each. `_gf_postfilter` reads it
 only to keep a -CITIES exclusion of a metro code off the search page, where a
 row names the metro's airports and never the metro. Matrix is sent the user's
 metro token as typed, except in the per-pair queries `_calendar_split` builds.
@@ -58,6 +59,18 @@ MAX_GF_LEG_AIRPORTS: Final = 11
 # and a region-to-region list well inside it while a typo'd 40-airport list is
 # still refused before it costs a minute of page loads.
 MAX_GF_PAGES: Final = 8
+
+# A one-way search over 2 to this many airport pairs also reads one page per pair,
+# since Google's page for several airports leaves out fares a pair's own page
+# lists. New York to London, three airports by six, is exactly 18.
+MAX_GF_PAIR_PAGES: Final = 18
+
+# The most Google pages one search of pairs loads, a page Google refuses and is
+# asked again counted once. The Cheapest tabs of its combined pages give way.
+MAX_GF_SEARCH_PAGES: Final = 20
+
+# How many pair pages are read at once.
+GF_PAIR_WORKERS: Final = 8
 
 # One page: the origins and the destinations it asks for.
 type GfPage = tuple[tuple[str, ...], tuple[str, ...]]
@@ -131,6 +144,15 @@ def gf_leg_pages(origins: Iterable[str], destinations: Iterable[str]) -> tuple[G
         return None
     _, _, a, b = best
     return tuple((og, dg) for og in _groups(o, a) for dg in _groups(d, b))
+
+
+def gf_leg_pairs(origins: Iterable[str], destinations: Iterable[str]) -> tuple[GfPage, ...]:
+    """One page per (origin, destination) pair of this leg, or none when it is a
+    single pair, more than `MAX_GF_PAIR_PAGES`, or a leg Google can't take."""
+    o, d = expand_airports(origins), expand_airports(destinations)
+    if not 1 < len(o) * len(d) <= MAX_GF_PAIR_PAGES or _shared_refusal(o, d) is not None:
+        return ()
+    return tuple(((a,), (b,)) for a in o for b in d)
 
 
 def gf_pages_refusal(origins: Iterable[str], destinations: Iterable[str]) -> str | None:

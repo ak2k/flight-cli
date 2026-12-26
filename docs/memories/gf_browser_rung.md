@@ -72,8 +72,9 @@ Each path that shows it prints `Google Flights lists several airport pairs on
 one page, which can leave out some of their fares; ...` and narrows the envelope
 (`cli._note_combined_pairs`), so `complete` is false whether or not a filter left
 rows, and the cross-check calls no carrier absent from it. A board handed to
-Matrix prints no such line. A board built from a page per pair leaves the mark
-false.
+Matrix prints no such line. A one-way that read every pair's own page too leaves
+the mark false (`cli._gflight_search`, in
+[gf_multi_page_legs.md](gf_multi_page_legs.md)).
 
 On 2026-12-25 the token did not change the fares a served board listed. It had
 on 2026-10-05: on NYC-LON 2026-11-04, same URL, `Chrome` read 72 rows from

@@ -107,6 +107,7 @@ from ._gf_errors import (
     GfBackendError,
     GfBrowserUnavailableError,
     GfConsentError,
+    GfPageBudgetError,
     GfPageShapeError,
     GfPinIgnoredError,
     GfResultsWithheldError,
@@ -513,6 +514,14 @@ def escalated() -> bool:
     return latch is not None and latch.done
 
 
+def escalate() -> None:
+    """Move the search running now to Chrome, said once: for a caller whose own
+    threads met on rung 1 the throttle `_one_call_auto` escalates on."""
+    latch = _search_escalation.get()
+    if latch is not None and latch.take():
+        _gf_browser.announce_escalation()
+
+
 def server_error_waiter() -> Callable[[], bool]:
     """A caller's schedule of pauses before it reads again what Google refused.
 
@@ -546,6 +555,37 @@ def shared_throttle_ladder() -> Generator[None]:
         yield
     finally:
         _fanout_ladder.reset(token)
+
+
+class _TabRoom:
+    """How many Cheapest tabs the search running now may still load. A tab takes
+    its place when it is asked, so one a failed page never reached takes none."""
+
+    def __init__(self, tabs: int) -> None:
+        self._left = tabs
+
+    def take(self) -> bool:
+        if self._left <= 0:
+            return False
+        self._left -= 1
+        return True
+
+
+# None in a search with no bound on its pages.
+_tab_room: contextvars.ContextVar[_TabRoom | None] = contextvars.ContextVar(
+    "flight_cli_tab_room", default=None
+)
+
+
+@contextlib.contextmanager
+def tab_room(tabs: int) -> Generator[None]:
+    """Let the searches inside this block, one after another, load `tabs` Cheapest
+    tabs between them; one past that goes unread with a `GfPageBudgetError`."""
+    token = _tab_room.set(_TabRoom(tabs))
+    try:
+        yield
+    finally:
+        _tab_room.reset(token)
 
 
 def _is_throttle_block(body: str) -> bool:  # pyright: ignore[reportUnusedFunction]  # read by _gf_dategrid, not here
@@ -2252,14 +2292,19 @@ class Board[T](list[T]):
     hide, and `separate_failed` is why the Cheapest tab, where those are listed,
     went unread. `capped_at` maps a currency to the highest fare on a page
     priced in it that stopped at Google's row cap (`_ROW_CAP`): a dearer one may
-    be missing, and every fare in that currency at or below it is listed unless
-    the board is `combined`. `combined` is set by the caller that knows the
-    search's airports: a page on the board answered several airport pairs, and
-    such a page can leave out fares a page for one of them lists.
+    be missing. It says nothing of a cheaper one. `combined` is set by the caller
+    that knows the search's airports: a page on the board answered several airport
+    pairs, which can leave out fares a page for one of them lists, and not every
+    pair's own page was read beside it.
     Empty when no page stopped there. A round trip carries the lowest of its
     outbound page's and its return pages' in each currency, and a board
     showing the Cheapest tab's separate tickets the lower of its own and the
-    tab's in each currency (`lowest_caps`). `stopped` is the throttle,
+    tab's in each currency (`lowest_caps`). `separate_capped_at` is the tab's
+    alone, on a one-way board that shows its rows. `served_insight` is a one-way
+    page's insight as Google gave it, for a caller that adds rows to a board whose
+    filter left none to restate `insight` from. `pages_missing` is set on a
+    one-way read pair by pair where a page went unread, a Cheapest tab included:
+    empty, it says no more than the pages read do. `stopped` is the throttle,
     transport failure or dead browser that ended a round trip's pin loop after
     some pin was served: the rows are kept, and a caller that asks more pages
     reads it to end the search. `skipped` is how many of the `pinned` return
@@ -2291,8 +2336,11 @@ class Board[T](list[T]):
         self.partial = partial
         self.unread = unread
         self.capped_at: dict[str, float] = dict(capped_at or {})
+        self.separate_capped_at: dict[str, float] = {}
         self.stop_drops: StopDrops | None = None
+        self.served_insight: PriceInsight | None = None
         self.combined = False
+        self.pages_missing = False
         self.separate_hidden = separate_hidden
         self.separate_failed = separate_failed
         self.stopped = stopped
@@ -3169,6 +3217,7 @@ def search_with_ids(  # noqa: PLR0915 — one arm per way a pin ends, each accou
             unread=first.unread,
             capped_at=first.capped_at,
         )
+        answer.served_insight = first.insight
         return answer if separate is None else separate(answer)
 
     combos: list[GFlightWithId | tuple[GFlightWithId, ...]] = []
@@ -3322,7 +3371,8 @@ def _with_separate_tickets(
     the page's own `[2]` is not Google's Top flights board.
 
     The page is not fetched when pinning stopped on a wall, the network or the
-    browser, because it would meet the same one. A refusal of this page leaves
+    browser, because it would meet the same one, nor when the search has no room
+    left for it (`tab_room`). A refusal of this page leaves
     `answer` as it is and says why on `separate_failed`.
 
     The page's unread rows are added to `answer`'s, as its filtered marked rows
@@ -3338,7 +3388,7 @@ def _with_separate_tickets(
         unread: int = 0,
         capped_at: Mapping[str, float] = answer.capped_at,
     ) -> Board[GFlightWithId | tuple[GFlightWithId, ...]]:
-        return Board(
+        noted = Board(
             rows,
             insight=insight,
             history=answer.history,
@@ -3352,9 +3402,14 @@ def _with_separate_tickets(
             stopped=answer.stopped,
             skipped=answer.skipped,
         )
+        noted.served_insight = answer.served_insight
+        return noted
 
     if stopped is not None:
         return with_notes(answer, failed=stopped)
+    room = _tab_room.get()
+    if room is not None and not room.take():
+        return with_notes(answer, failed=GfPageBudgetError("the search may load no more pages"))
     try:
         page = _with_board_currency(
             _one_call_laddered(filters, transport, currency=currency, cheapest=True), currency
@@ -3392,13 +3447,15 @@ def _with_separate_tickets(
     # adds, the routing having left any of them or not.
     capped_at = lowest_caps(answer.capped_at, page.capped_at)
     if filters.trip_type == TripType.ONE_WAY:
-        return with_notes(
+        one_way = with_notes(
             [*answer, *marked],
             insight=insight,
             filtered=filtered,
             unread=unread,
             capped_at=capped_at,
         )
+        one_way.separate_capped_at = dict(page.capped_at)
+        return one_way
     return with_notes(
         [*answer, *((r,) for r in marked)],
         insight=insight,
