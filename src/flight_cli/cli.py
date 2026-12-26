@@ -6826,6 +6826,14 @@ class _PageAsk:
             raise self.stop
 
 
+def _missing_because(asked: _PageAsk, e: GfBackendError) -> str:
+    """Why the page that met `e` is missing, with no full stop."""
+    if type(e) is GfBackendError and e.__cause__ is not None:
+        return f"the query failed: {_safe_text(e)}"
+    rung = _rung_reached(asked.gf_mode)
+    return _gf_refusal(e, transport=rung, bags=asked.bags).note.removesuffix(".")
+
+
 def _report_pages(asked: _PageAsk) -> None:
     n = len(asked.pages)
     for i in sorted({*asked.failed, *asked.unasked}):
@@ -7174,7 +7182,7 @@ def _on_threads(
     *,
     workers: int,
     cancelled: Callable[[], bool] = _never,
-) -> None:
+) -> RuntimeError | None:
     """Run `work(0)` to `work(count - 1)`, `workers` at a time, each thread under
     a copy of the caller's context, so all of them share its throttle ladder and
     its search.
@@ -7184,12 +7192,15 @@ def _on_threads(
     between two rungs of the ladder. An interrupt reaches the main thread alone,
     so a caller on another one passes `cancelled`, which ends the wait with
     `_SearchCancelledError`. The first exception a `work` raises ends the run and
-    is raised here."""
+    is raised here. A process at its thread limit runs every `work` on the threads
+    it could start; with none, no `work` runs and the refusal is returned."""
     todo = iter(range(count))
     lock = threading.Lock()
     done = threading.Event()
     raised: list[BaseException] = []
-    running = min(workers, count)
+    running = wanted = min(workers, count)
+    started = 0
+    refused: RuntimeError | None = None
 
     def run() -> None:
         nonlocal running
@@ -7209,10 +7220,20 @@ def _on_threads(
                 done.set()
 
     try:
-        for _ in range(running):
-            threading.Thread(
+        for _ in range(wanted):
+            worker = threading.Thread(
                 target=contextvars.copy_context().run, args=(run,), daemon=True
-            ).start()
+            )
+            try:
+                worker.start()
+            except RuntimeError as e:
+                refused = e
+                break
+            started += 1
+        with lock:
+            running -= wanted - started
+            if not running:
+                done.set()
         while not done.wait(_CANCEL_POLL_S):
             if cancelled():
                 raise _SearchCancelledError
@@ -7220,6 +7241,14 @@ def _on_threads(
         done.set()
     if raised:
         raise raised[0]
+    return None if started else refused
+
+
+def _query_failed(e: Exception) -> GfBackendError:
+    """Untyped `e` as a page's refusal, which `_missing_because` words by its cause."""
+    failure = GfBackendError(str(e) or type(e).__name__)
+    failure.__cause__ = e
+    return failure
 
 
 def _pair_board(
@@ -7232,7 +7261,7 @@ def _pair_board(
     except (GfBackendError, typer.Exit, typer.Abort):
         raise
     except Exception as e:
-        raise GfBackendError(str(e) or type(e).__name__) from e
+        raise _query_failed(e) from e
 
 
 def _ask_pairs(
@@ -7247,7 +7276,8 @@ def _ask_pairs(
     Chrome one at a time on this thread, since a session belongs to its thread
     and two cannot hold the profile. On `auto` a throttle the shared ladder
     could not clear moves the pages it left to Chrome, as it moves any other
-    page. `_SearchCancelledError` once `cancelled`."""
+    page. Every page fails where no worker could start. `_SearchCancelledError`
+    once `cancelled`."""
     from ._gflight_ids import escalate, escalated, shared_throttle_ladder  # noqa: PLC0415 — fli
 
     boards: dict[int, Board[Any]] = {}
@@ -7261,12 +7291,14 @@ def _ask_pairs(
     left: Iterable[int] = range(len(asked.pages))
     if asked.gf_mode != TRANSPORT_BROWSER and not escalated():
         with shared_throttle_ladder():
-            _on_threads(
+            refused = _on_threads(
                 lambda i: ask(i, TRANSPORT_HTTP),
                 len(asked.pages),
                 workers=GF_PAIR_WORKERS,
                 cancelled=cancelled,
             )
+        if refused is not None:
+            asked.failed.update(dict.fromkeys(left, _query_failed(refused)))
         left = ()
         # Not `asked.stop`: a page in flight at the throttle can meet a stop of
         # its own after it.
@@ -7286,11 +7318,8 @@ def _report_pairs(asked: _PageAsk) -> None:
         e = asked.failed.get(i)
         if e is None:
             why = "not asked after another page stopped the search"
-        elif type(e) is GfBackendError and e.__cause__ is not None:
-            why = f"the query failed: {_safe_text(e)}"
         else:
-            rung = _rung_reached(asked.gf_mode)
-            why = _gf_refusal(e, transport=rung, bags=asked.bags).note.removesuffix(".")
+            why = _missing_because(asked, e)
         leg = asked.pages[i][0]
         missing.setdefault(why, []).append(f"{leg.origins[0]}→{leg.destinations[0]}")
     for why, pairs in missing.items():
