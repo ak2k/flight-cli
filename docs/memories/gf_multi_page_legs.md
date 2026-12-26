@@ -69,19 +69,24 @@ The lowest fare was the same both ways on each. The Cheapest tab added nothing
 there, so only the combined page reads it.
 
 - One such search loads at most `MAX_GF_SEARCH_PAGES` = 20 pages, a page asked
-  again counted once. Every pair and combined page is asked, and the combined
-  pages' Cheapest tabs take what is left: with 17 airports to one, two combined
-  pages and one tab; with 18, no tab. A tab left out is named on the
-  separate-ticket line and the answer is not complete.
+  again counted once, and the booking page `--sellers` opens after it included.
+  Every combined page is asked and a page is kept for each pair, and the combined
+  pages' Cheapest tabs take what is left (`_gflight_ids.tab_room`), in the order
+  they are asked: with 17 airports to one, two combined pages and one tab, the
+  second page's where the first page failed; with 18, no tab. `--sellers` takes
+  one page more: NYC-LON then reads no tab, and 18 airports to one leaves out the
+  last pair's page. A tab left out is named on the separate-ticket line, a pair
+  on the missing-pairs line, and the answer is not complete.
 
 - The combined page, or pages past 11 airports, goes first. Where none answers,
   the search is refused, or goes to Matrix, as it does without pairs: a wall, a
   consent page or a changed layout would meet each pair page too, at up to 3
   GETs a page. Where one of two answers, the other is named and the pairs are
-  still asked; where neither does, both are named. A stop leaves every pair
-  unasked.
-- Pair pages are read 8 at a time (`GF_PAIR_WORKERS`) on rung 1, under one
-  `shared_throttle_ladder` and the search's one pause window. Chrome reads them
+  still asked; where neither does, both are named, an untyped error included
+  (`_further_board`). A stop leaves every pair unasked.
+- Pair pages are read 8 at a time (`GF_PAIR_WORKERS`) on rung 1. One
+  `shared_throttle_ladder` and one pause window cover the whole search, so the
+  pairs get what the combined pages and their tabs left of the ladder. Chrome reads them
   one at a time, because a session belongs to its thread and two cannot hold
   the profile; `auto` moves the pages a throttle left there. Measured on another
   machine outside the ladder: 19 pages in 2.2 s with 8 workers, no throttle in
@@ -108,7 +113,9 @@ there, so only the combined page reads it.
   is sent the codes as typed.
 - Insight, history, facets and top-flight marks come from the combined page,
   the one that asks the user's question; the insight's cheapest is lowered to a
-  cheaper merged fare, each page's to one between its own airports past 11. `dropped`, `unread` and `stop_drops` are the larger of
+  cheaper merged fare, each page's to one between its own airports past 11. Where
+  the row filter leaves the combined page no fare, its range is kept and the
+  cheapest is the pair pages' (`Board.served_insight`). `dropped`, `unread` and `stop_drops` are the larger of
   the combined and pair totals, since most rows are on both. The combined page's
   row cap is reported only while a pair page is missing.
 - Past 18 pairs, on a round trip, with several cabins and for the one-ways of

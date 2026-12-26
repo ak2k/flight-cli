@@ -145,7 +145,10 @@ without each pair's own page read beside it (`cli._note_combined_pairs`, a
 `Board.combined`), emptied by a filter or not, since such a page can leave out
 fares; Google's Cheapest tab unread (`cli._note_separate_tickets`,
 whose `Itineraries on separate tickets not read: …` line is the note), since
-it may list itineraries on separate tickets the user did not opt out of. A
+it may list itineraries on separate tickets the user did not opt out of. On a
+one-way read pair by pair, `complete: true` covers separate tickets only as far as
+the combined page's Cheapest tab lists them: no pair's own tab is read, and whether
+one would list more is not measured. A
 hand-off
 to Matrix, rows in another currency, a filter that empties a board, rows
 Google served over the stop ceiling asked for (`cli._note_stop_drops` counts
