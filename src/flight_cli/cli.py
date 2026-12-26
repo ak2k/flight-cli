@@ -7374,6 +7374,8 @@ def _gflight_search(
             if board is not None:
                 combined[i] = board
         if not combined:
+            if len(whole.pages) > 1:
+                whole.report()
             whole.raise_if_empty([])
         if whole.stop is None:
             paired = _ask_pairs(
