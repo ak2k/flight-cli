@@ -42,6 +42,7 @@ from test_gf_chunked_search import (
     _row,
     _search,
 )
+from test_gf_separate_tickets import _answer, _matrix_answers
 from test_gf_server_error import _STUB
 
 if TYPE_CHECKING:
@@ -590,3 +591,25 @@ def test_an_empty_round_trip_over_several_pages_reads_as_one_page_does(
     result = _search(monkeypatch, _Google([]), ",".join(_EAST), "LAX", *_FAST, ret=True)
     assert result.exit_code == 0, result.output
     assert _flat(result.stdout) == "Google Flights: no results."
+
+
+@pytest.mark.parametrize("cap", [(), ("--max-price", "500")], ids=["no-cap", "price-cap"])
+@pytest.mark.parametrize("enrich", [False, True], ids=["google", "enriched"])
+def test_an_empty_envelope_with_a_pair_missing_speaks_of_the_pages_read(
+    monkeypatch: pytest.MonkeyPatch, enrich: bool, cap: tuple[str, ...]
+) -> None:
+    _matrix_answers(monkeypatch, _answer())
+    google = _withholding(_Google([]), _pair("EWR", "LAX"))
+    how = ("--enrich", "--format", "envelope") if enrich else _ENVELOPE
+    env = _envelope_of(_search(monkeypatch, google, "JFK,EWR", "LAX", *how, *cap))
+    assert env["complete"] is False
+    said = [n for n in env["notes"] if n.startswith("results:")]
+    assert said == ["results: no itinerary on the pages read"]
+
+
+def test_an_empty_envelope_with_every_page_read_speaks_of_the_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _envelope_of(_search(monkeypatch, _Google([]), "JFK,EWR", "LAX", *_ENVELOPE))
+    assert env["complete"] is True
+    assert "results: no itinerary in any cabin asked" in env["notes"]
