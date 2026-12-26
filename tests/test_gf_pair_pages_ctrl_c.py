@@ -16,7 +16,9 @@ _EXIT_WITHIN = 60.0
 # answering. Each page writes a line as it is asked and one as it answers. The
 # SIGINT is sent once eight pair pages are in flight (`pairs`), each of which
 # takes 4 s, or while the combined page is (`combined`), which answers 1 s after
-# it. `os.write` takes no lock an exiting interpreter could hold.
+# it. It goes to the main thread by name: a signal to the process can land on
+# another thread, and the event loop then sleeps on until its next event.
+# `os.write` takes no lock an exiting interpreter could hold.
 _PROBE = textwrap.dedent(
     """
     import os, signal, sys, threading, time
@@ -37,7 +39,7 @@ _PROBE = textwrap.dedent(
 
     def interrupt():
         say("SIGINT")
-        os.kill(os.getpid(), signal.SIGINT)
+        signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
 
     def one_call(filters, **kw):
         global asked
