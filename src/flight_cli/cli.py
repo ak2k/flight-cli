@@ -7335,13 +7335,11 @@ def _report_pairs(asked: _PageAsk) -> None:
         )
 
 
-def _tabs_unread(
-    combined: dict[int, Board[Any]], *, fit: int, pages: int
-) -> dict[int, GfBackendError]:
-    """Why each combined page's Cheapest tab went unread: Google refused it, or it
-    is past the first `fit` of the `pages`, the most the search may load."""
+def _tabs_unread(combined: dict[int, Board[Any]], *, pages: int) -> dict[int, GfBackendError]:
+    """Why each combined page's Cheapest tab went unread: Google refused it, or the
+    search had no room for it, said once for every tab of the `pages` left out."""
     tabs = {i: b.separate_failed for i, b in combined.items() if b.separate_failed is not None}
-    if left_out := [i for i in combined if i >= fit]:
+    if left_out := [i for i, e in tabs.items() if isinstance(e, GfPageBudgetError)]:
         unasked = GfPageBudgetError(
             f"one search loads at most {MAX_GF_SEARCH_PAGES:d} Google pages, which left no room "
             f"for those of {len(left_out):d} of the {pages:d} combined pages"
@@ -7400,6 +7398,7 @@ def _gflight_search(
         Board,
         lowest_caps,
         shared_throttle_ladder,
+        tab_room,
     )
 
     bags = opts.bags is not None
@@ -7413,7 +7412,7 @@ def _gflight_search(
     tabs_that_fit = MAX_GF_SEARCH_PAGES - len(whole.pages) - len(pairs)
     combined: dict[int, Board[Any]] = {}
     paired: list[Board[Any]] = []
-    with _browser_scope(gf_mode), shared_throttle_ladder():
+    with _browser_scope(gf_mode), shared_throttle_ladder(), tab_room(tabs_that_fit):
         for i, page in enumerate(whole.pages):
             board = whole.ask(
                 i,
@@ -7424,7 +7423,7 @@ def _gflight_search(
                     top_n,
                     gf_mode,
                     gf_headed,
-                    separate_tickets=separate_tickets if i < tabs_that_fit else "off",
+                    separate_tickets=separate_tickets,
                 ),
             )
             if board is not None:
@@ -7442,12 +7441,7 @@ def _gflight_search(
         else:
             split.unasked.update(range(len(pairs)))
     boards = list(combined.values())
-    tabs = _tabs_unread(
-        combined,
-        fit=tabs_that_fit if separate_tickets != "off" else len(whole.pages),
-        pages=len(whole.pages),
-    )
-    separate_failed = whole.tab_refusal(tabs)
+    separate_failed = whole.tab_refusal(_tabs_unread(combined, pages=len(whole.pages)))
     whole.report()
     _report_pairs(split)
     unmarked = [Board([_without_top_marks(r) for r in b]) for b in paired]

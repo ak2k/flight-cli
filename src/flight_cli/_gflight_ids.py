@@ -107,6 +107,7 @@ from ._gf_errors import (
     GfBackendError,
     GfBrowserUnavailableError,
     GfConsentError,
+    GfPageBudgetError,
     GfPageShapeError,
     GfPinIgnoredError,
     GfResultsWithheldError,
@@ -554,6 +555,37 @@ def shared_throttle_ladder() -> Generator[None]:
         yield
     finally:
         _fanout_ladder.reset(token)
+
+
+class _TabRoom:
+    """How many Cheapest tabs the search running now may still load. A tab takes
+    its place when it is asked, so one a failed page never reached takes none."""
+
+    def __init__(self, tabs: int) -> None:
+        self._left = tabs
+
+    def take(self) -> bool:
+        if self._left <= 0:
+            return False
+        self._left -= 1
+        return True
+
+
+# None in a search with no bound on its pages.
+_tab_room: contextvars.ContextVar[_TabRoom | None] = contextvars.ContextVar(
+    "flight_cli_tab_room", default=None
+)
+
+
+@contextlib.contextmanager
+def tab_room(tabs: int) -> Generator[None]:
+    """Let the searches inside this block, one after another, load `tabs` Cheapest
+    tabs between them; one past that goes unread with a `GfPageBudgetError`."""
+    token = _tab_room.set(_TabRoom(tabs))
+    try:
+        yield
+    finally:
+        _tab_room.reset(token)
 
 
 def _is_throttle_block(body: str) -> bool:  # pyright: ignore[reportUnusedFunction]  # read by _gf_dategrid, not here
@@ -3335,7 +3367,8 @@ def _with_separate_tickets(
     the page's own `[2]` is not Google's Top flights board.
 
     The page is not fetched when pinning stopped on a wall, the network or the
-    browser, because it would meet the same one. A refusal of this page leaves
+    browser, because it would meet the same one, nor when the search has no room
+    left for it (`tab_room`). A refusal of this page leaves
     `answer` as it is and says why on `separate_failed`.
 
     The page's unread rows are added to `answer`'s, as its filtered marked rows
@@ -3368,6 +3401,9 @@ def _with_separate_tickets(
 
     if stopped is not None:
         return with_notes(answer, failed=stopped)
+    room = _tab_room.get()
+    if room is not None and not room.take():
+        return with_notes(answer, failed=GfPageBudgetError("the search may load no more pages"))
     try:
         page = _with_board_currency(
             _one_call_laddered(filters, transport, currency=currency, cheapest=True), currency
