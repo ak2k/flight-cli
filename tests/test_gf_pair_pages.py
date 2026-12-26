@@ -950,8 +950,9 @@ def test_a_pair_left_out_for_the_seller_lookup_keeps_its_reason_beside_a_throttl
     assert f"1 of 18 airport-pair pages missing ({left}→LAX): one search" in _flat(result.stderr)
 
 
-def test_a_filtered_insight_stays_out_where_no_fare_is_in_its_currency(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(("currency", "stated"), [("USD", True), ("EUR", False)])
+def test_a_filtered_insight_is_restated_from_a_pairs_fare_in_its_currency(
+    monkeypatch: pytest.MonkeyPatch, currency: str, stated: bool
 ) -> None:
     """The cap leaves no row of the combined page and one of a pair page."""
 
@@ -965,12 +966,9 @@ def test_a_filtered_insight_stays_out_where_no_fare_is_in_its_currency(
 
     monkeypatch.setattr(gfid, "_one_call", call)
     leg = Leg(origins=_NYC, destinations=_LON, date=_DEP)
-    found: list[gfid.PriceInsight | None] = []
-    for currency in ("USD", "EUR"):
-        board = cli._gflight_search((leg,), SearchOptions(max_price=100), 10)
-        assert isinstance(board, gfid.Board)
-        found.append(board.insight)
-    assert found == [gfid.PriceInsight(90.0, 150.0, 400.0, "USD"), None]
+    board = cli._gflight_search((leg,), SearchOptions(max_price=100), 10)
+    assert isinstance(board, gfid.Board)
+    assert board.insight == (gfid.PriceInsight(90.0, 150.0, 400.0, "USD") if stated else None)
 
 
 _HALVES: tuple[Page, Page] = ((_EAST[:6], ("LAX",)), (_EAST[6:], ("LAX",)))
@@ -983,7 +981,8 @@ _ODD = "the query failed: too many redirects"
         (
             (GfUpstreamStatusError(503), TooManyRedirects("too many redirects")),
             ("Google Flights returned HTTP 503", _ODD),
-            "status 503",
+            "Google Flights returned HTTP 503. Use --backend matrix, or fetch the page the other "
+            "way with --gf-transport http or browser.",
         ),
         (
             (TooManyRedirects("too many redirects"), GfUpstreamStatusError(503)),
