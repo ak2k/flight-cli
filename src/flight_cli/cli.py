@@ -6823,14 +6823,20 @@ class _PageAsk:
         if rows:
             return
         if self.failed:
-            raise self.failed[min(self.failed)]
+            first = self.failed[min(self.failed)]
+            raise first if (cause := _untyped_cause(first)) is None else cause
         if self.unasked and self.stop is not None:
             raise self.stop
 
 
+def _untyped_cause(e: GfBackendError) -> BaseException | None:
+    """The error `_query_failed` typed as `e`, or None for a refusal of Google's."""
+    return e.__cause__ if type(e) is GfBackendError else None
+
+
 def _missing_because(asked: _PageAsk, e: GfBackendError) -> str:
     """Why the page that met `e` is missing, with no full stop."""
-    if type(e) is GfBackendError and e.__cause__ is not None:
+    if _untyped_cause(e) is not None:
         return f"the query failed: {_safe_text(e)}"
     rung = _rung_reached(asked.gf_mode)
     return _gf_refusal(e, transport=rung, bags=asked.bags).note.removesuffix(".")
@@ -7261,8 +7267,8 @@ def _further_board(
     *,
     separate_tickets: SeparateTickets = "off",
 ) -> Board[Any]:
-    """`_page_board` for a page asked once another has answered. Any failure is
-    typed, because this page adds to that answer and may not end the search."""
+    """`_page_board` for one page of several. Any failure is typed, so that it is
+    named as that page's and the others are still asked."""
     try:
         return _page_board(page, opts, top_n, gf_mode, headed, separate_tickets=separate_tickets)
     except (GfBackendError, typer.Exit, typer.Abort):
@@ -7434,7 +7440,7 @@ def _gflight_search(
             board = whole.ask(
                 i,
                 partial(
-                    _further_board if combined else _page_board,
+                    _further_board if len(whole.pages) > 1 else _page_board,
                     page,
                     opts,
                     top_n,
