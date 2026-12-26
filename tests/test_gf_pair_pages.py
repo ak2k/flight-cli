@@ -582,3 +582,11 @@ def test_the_pairs_a_leg_is_asked_as(
     origins: list[str], destinations: list[str], count: int
 ) -> None:
     assert len(gf_leg_pairs(origins, destinations)) == count
+
+
+def test_an_empty_round_trip_over_several_pages_reads_as_one_page_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = _search(monkeypatch, _Google([]), ",".join(_EAST), "LAX", *_FAST, ret=True)
+    assert result.exit_code == 0, result.output
+    assert _flat(result.stdout) == "Google Flights: no results."
