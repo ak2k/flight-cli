@@ -737,3 +737,16 @@ def test_a_combined_pages_insight_takes_the_fare_of_an_airport_asked_by_its_othe
     typed = ",".join(("MLH", *_EAST[1:]))
     env = _envelope_of(_search(monkeypatch, call, "JFK", typed, *_ENVELOPE))
     assert [(i["cheapest"], i["level"]) for i in env["insight"]] == [(90, "low"), (200, "typical")]
+
+
+def test_two_failed_combined_pages_are_each_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    first: Page = (_EAST[:6], ("LAX",))
+    google = _Google([], refuse=lambda page: GfUpstreamStatusError(503 if page == first else 502))
+    result = _search(monkeypatch, google, ",".join(_EAST), "LAX", *_FAST)
+    assert result.exit_code == 1
+    assert [p for p, _ in google.calls] == [first, (_EAST[6:], ("LAX",))]
+    said = _flat(result.stderr)
+    for page, status in (("1 of 2 (JFK,", 503), ("2 of 2 (BWI,", 502)):
+        assert f"Google Flights page {page}" in said, said
+        assert f"→LAX) is missing: Google Flights returned HTTP {status}." in said, said
+    assert "airport-pair" not in said
