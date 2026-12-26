@@ -8802,8 +8802,8 @@ def _cross_check_answers(
     cannot show a flight absent from what Google served. A board asked as
     several pages is `partial` where a page is missing or the trip is round
     (`_gflight_pages`), and a `combined` one can lack fares its page left out.
-    The board's `unread`, the rows Google served that the
-    parser could not read, is read as `dropped` is."""
+    The board's `unread`, the rows Google served that the parser could not read,
+    is read as `dropped` is."""
     stops = opts.max_extra_stops
     return Answers(
         matrix=matrix_res,
