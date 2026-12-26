@@ -7279,13 +7279,13 @@ def _ask_pairs(
 ) -> list[Board[Any]]:
     """Every pair page's board, in pair order, those that failed left on `asked`.
 
-    `GF_PAIR_WORKERS` pages at once on rung 1, sharing one throttle ladder. On
+    `GF_PAIR_WORKERS` pages at once on rung 1, on the caller's throttle ladder. On
     Chrome one at a time on this thread, since a session belongs to its thread
     and two cannot hold the profile. On `auto` a throttle the shared ladder
     could not clear moves the pages it left to Chrome, as it moves any other
     page. Every page fails where no worker could start. `_SearchCancelledError`
     once `cancelled`."""
-    from ._gflight_ids import escalate, escalated, shared_throttle_ladder  # noqa: PLC0415 — fli
+    from ._gflight_ids import escalate, escalated  # noqa: PLC0415 — fli
 
     boards: dict[int, Board[Any]] = {}
 
@@ -7297,13 +7297,12 @@ def _ask_pairs(
 
     left: Iterable[int] = range(len(asked.pages))
     if asked.gf_mode != TRANSPORT_BROWSER and not escalated():
-        with shared_throttle_ladder():
-            refused = _on_threads(
-                lambda i: ask(i, TRANSPORT_HTTP),
-                len(asked.pages),
-                workers=GF_PAIR_WORKERS,
-                cancelled=cancelled,
-            )
+        refused = _on_threads(
+            lambda i: ask(i, TRANSPORT_HTTP),
+            len(asked.pages),
+            workers=GF_PAIR_WORKERS,
+            cancelled=cancelled,
+        )
         if refused is not None:
             asked.failed.update(dict.fromkeys(left, _query_failed(refused)))
         left = ()
@@ -7397,7 +7396,11 @@ def _gflight_search(
         return _gflight_results(
             legs, opts, top_n, gf_mode, gf_headed, separate_tickets=separate_tickets
         )
-    from ._gflight_ids import Board, lowest_caps  # noqa: PLC0415 — fli, ~95 ms
+    from ._gflight_ids import (  # noqa: PLC0415 — fli, ~95 ms
+        Board,
+        lowest_caps,
+        shared_throttle_ladder,
+    )
 
     bags = opts.bags is not None
     leg = legs[0].model_copy(update={"origins": origins, "destinations": destinations})
@@ -7410,7 +7413,7 @@ def _gflight_search(
     tabs_that_fit = MAX_GF_SEARCH_PAGES - len(whole.pages) - len(pairs)
     combined: dict[int, Board[Any]] = {}
     paired: list[Board[Any]] = []
-    with _browser_scope(gf_mode):
+    with _browser_scope(gf_mode), shared_throttle_ladder():
         for i, page in enumerate(whole.pages):
             board = whole.ask(
                 i,
