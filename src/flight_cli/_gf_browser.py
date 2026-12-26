@@ -867,6 +867,20 @@ _READ_HINTS_JS = """() => navigator.userAgentData.getHighEntropyValues([
     "architecture", "bitness", "formFactors", "fullVersionList", "model",
     "platformVersion", "uaFullVersion", "wow64",
 ])"""
+# Those, and the three Chrome gives unasked.
+_HINT_NAMES = (
+    "architecture",
+    "bitness",
+    "brands",
+    "formFactors",
+    "fullVersionList",
+    "mobile",
+    "model",
+    "platform",
+    "platformVersion",
+    "uaFullVersion",
+    "wow64",
+)
 
 
 def _client_hints(context: Any) -> dict[str, Any]:
@@ -880,6 +894,7 @@ def _client_hints(context: Any) -> dict[str, Any]:
     try:
         page.goto(_HINTS_PAGE_URL, wait_until=_WAIT_UNTIL, timeout=_NAV_TIMEOUT_MS)
         hints: dict[str, Any] = dict(page.evaluate(_READ_HINTS_JS))
+        _require_every_hint(hints)
         hints["fullVersion"] = hints.pop("uaFullVersion")
     except Exception as e:
         raise GfBrowserUnavailableError(
@@ -889,6 +904,14 @@ def _client_hints(context: Any) -> dict[str, Any]:
         ) from e
     page.close()
     return hints
+
+
+def _require_every_hint(hints: dict[str, Any]) -> None:
+    """Only `None` counts as missing: a desktop Chrome's `model` is empty and its
+    `mobile` false."""
+    missing = [name for name in _HINT_NAMES if hints.get(name) is None]
+    if missing:
+        raise LookupError(f"it did not give {', '.join(missing)}")
 
 
 def _launch_target() -> dict[str, str]:
