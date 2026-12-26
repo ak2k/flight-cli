@@ -80,14 +80,17 @@ there, so only the combined page reads it.
   machine outside the ladder: 19 pages in 2.2 s with 8 workers, no throttle in
   92 reads. Several such searches back to back are not measured.
 - The workers are daemon threads the caller waits for on an event, so a Ctrl-C
-  does not wait out a GET or a ladder's sleep.
+  does not wait out a GET or a ladder's sleep. The default search asks Google on
+  a worker thread no interrupt reaches: there the wait polls the task group's
+  cancel (`_gflight_search`'s `cancelled`), so no further page is asked. A Ctrl-C
+  during the combined page still waits out that page and its Cheapest tab.
 - A pair page that fails, for any reason, leaves the board `partial` and is
   named on stderr, one line per reason: `Google Flights: 1 of 18 airport-pair
   pages missing (EWR→LCY): <reason>.` It never ends the search, even beside an
   empty combined page. A pair page with no rows is an answer.
 - Insight, history, facets and top-flight marks come from the combined page,
   the one that asks the user's question; the insight's cheapest is lowered to a
-  cheaper merged fare. `dropped`, `unread` and `stop_drops` are the larger of
+  cheaper merged fare, each page's to one between its own airports past 11. `dropped`, `unread` and `stop_drops` are the larger of
   the combined and pair totals, since most rows are on both. The combined page's
   row cap is reported only while a pair page is missing.
 - Past 18 pairs, on a round trip, with several cabins and for the one-ways of

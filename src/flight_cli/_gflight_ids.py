@@ -2260,8 +2260,8 @@ class Board[T](list[T]):
     hide, and `separate_failed` is why the Cheapest tab, where those are listed,
     went unread. `capped_at` maps a currency to the highest fare on a page
     priced in it that stopped at Google's row cap (`_ROW_CAP`): a
-    dearer one may be missing. A cheaper one is listed on a page of one airport
-    pair, and can be left out of a page of several.
+    dearer one may be missing. It says nothing of a cheaper one, which a page
+    for several airport pairs can also leave out.
     Empty when no page stopped there. A round trip carries the lowest of its
     outbound page's and its return pages' in each currency, and a board
     showing the Cheapest tab's separate tickets the lower of its own and the

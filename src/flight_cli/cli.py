@@ -7111,15 +7111,35 @@ def _page_totals(boards: Sequence[Board[Any]], asked: _PageAsk) -> _PageTotals:
     )
 
 
-def _on_threads(work: Callable[[int], object], count: int, *, workers: int) -> None:
+class _SearchCancelledError(Exception):
+    """The caller of a search no longer wants its answer."""
+
+
+def _never() -> bool:
+    return False
+
+
+# How long `_on_threads` can take to see that its caller was cancelled.
+_CANCEL_POLL_S = 0.05
+
+
+def _on_threads(
+    work: Callable[[int], object],
+    count: int,
+    *,
+    workers: int,
+    cancelled: Callable[[], bool] = _never,
+) -> None:
     """Run `work(0)` to `work(count - 1)`, `workers` at a time, each thread under
     a copy of the caller's context, so all of them share its throttle ladder and
     its search.
 
     Daemon threads, waited for on an event: a Ctrl-C ends the wait at once, and
     the process then exits without joining a thread that is in a GET or asleep
-    between two rungs of the ladder. The first exception a `work` raises ends the
-    run and is raised here."""
+    between two rungs of the ladder. An interrupt reaches the main thread alone,
+    so a caller on another one passes `cancelled`, which ends the wait with
+    `_SearchCancelledError`. The first exception a `work` raises ends the run and
+    is raised here."""
     todo = iter(range(count))
     lock = threading.Lock()
     done = threading.Event()
@@ -7148,7 +7168,9 @@ def _on_threads(work: Callable[[int], object], count: int, *, workers: int) -> N
             threading.Thread(
                 target=contextvars.copy_context().run, args=(run,), daemon=True
             ).start()
-        done.wait()
+        while not done.wait(_CANCEL_POLL_S):
+            if cancelled():
+                raise _SearchCancelledError
     finally:
         done.set()
     if raised:
@@ -7169,7 +7191,10 @@ def _pair_board(
 
 
 def _ask_pairs(
-    asked: _PageAsk, read: Callable[[tuple[Leg, ...], GfTransportMode], Board[Any]]
+    asked: _PageAsk,
+    read: Callable[[tuple[Leg, ...], GfTransportMode], Board[Any]],
+    *,
+    cancelled: Callable[[], bool] = _never,
 ) -> list[Board[Any]]:
     """Every pair page's board, in pair order, those that failed left on `asked`.
 
@@ -7177,21 +7202,31 @@ def _ask_pairs(
     Chrome one at a time on this thread, since a session belongs to its thread
     and two cannot hold the profile. On `auto` a throttle the shared ladder
     could not clear moves the pages it left to Chrome, as it moves any other
-    page."""
+    page. `_SearchCancelledError` once `cancelled`."""
     from ._gflight_ids import escalate, escalated, shared_throttle_ladder  # noqa: PLC0415 — fli
 
     boards: dict[int, Board[Any]] = {}
 
     def ask(i: int, mode: GfTransportMode) -> None:
+        if cancelled():
+            raise _SearchCancelledError
         if (board := asked.ask(i, partial(read, asked.pages[i], mode))) is not None:
             boards[i] = board
 
     left: Iterable[int] = range(len(asked.pages))
     if asked.gf_mode != TRANSPORT_BROWSER and not escalated():
         with shared_throttle_ladder():
-            _on_threads(lambda i: ask(i, TRANSPORT_HTTP), len(asked.pages), workers=GF_PAIR_WORKERS)
+            _on_threads(
+                lambda i: ask(i, TRANSPORT_HTTP),
+                len(asked.pages),
+                workers=GF_PAIR_WORKERS,
+                cancelled=cancelled,
+            )
         left = ()
-        if asked.gf_mode != TRANSPORT_HTTP and isinstance(asked.stop, GfThrottledError):
+        # Not `asked.stop`: a page in flight at the throttle can meet a stop of
+        # its own after it.
+        throttled = any(isinstance(e, GfThrottledError) for e in asked.failed.values())
+        if asked.gf_mode != TRANSPORT_HTTP and throttled:
             escalate()
             left = asked.reopen()
     for i in left:
@@ -7234,6 +7269,7 @@ def _gflight_search(
     gf_headed: bool = False,
     *,
     separate_tickets: SeparateTickets = "off",
+    cancelled: Callable[[], bool] = _never,
 ) -> list[Any]:
     """`_gflight_results`, and on a one-way leg of 2 to `MAX_GF_PAIR_PAGES`
     airport pairs also one page per pair, merged with it (`_merged_boards`).
@@ -7248,7 +7284,10 @@ def _gflight_search(
     What describes the search as asked comes from the combined page alone: the
     price insight, history and facets, the top-flight marks and the Cheapest
     tab. A row on both kinds of page is counted on both, so `dropped`, `unread`
-    and `stop_drops` are the larger of the two totals, not their sum."""
+    and `stop_drops` are the larger of the two totals, not their sum.
+
+    `cancelled` ends the pair pages, those in flight included, with
+    `_SearchCancelledError`."""
     pairs = gf_leg_pairs(legs[0].origins, legs[0].destinations) if len(legs) == 1 else ()
     if not pairs:
         return _gflight_results(
@@ -7285,7 +7324,9 @@ def _gflight_search(
             whole.raise_if_empty([])
         if whole.stop is None:
             paired = _ask_pairs(
-                split, lambda page, mode: _pair_board(page, opts, top_n, mode, gf_headed)
+                split,
+                lambda page, mode: _pair_board(page, opts, top_n, mode, gf_headed),
+                cancelled=cancelled,
             )
         else:
             split.unasked.update(range(len(pairs)))
@@ -7321,10 +7362,24 @@ def _gflight_search(
             merged.insight = _restated_insight(b.insight, rows)
             merged.history, merged.facets = b.history, b.facets
     else:
-        merged.page_insights = tuple(b.insight for b in boards if b.insight is not None)
+        restated = (
+            _restated_insight(b.insight, _rows_between(rows, whole.pages[i][0]))
+            for i, b in combined.items()
+        )
+        merged.page_insights = tuple(ins for ins in restated if ins is not None)
         merged.page_histories = tuple(b.history for b in boards if b.history is not None)
         merged.page_facets = tuple(b.facets for b in boards if b.facets is not None)
     return merged
+
+
+def _rows_between(rows: Iterable[Any], leg: Leg) -> list[Any]:
+    """The one-way `rows` that fly from an origin of `leg` to a destination of it."""
+    return [
+        r
+        for r in rows
+        if r.flight.legs[0].departure_airport.name in leg.origins
+        and r.flight.legs[-1].arrival_airport.name in leg.destinations
+    ]
 
 
 def _restated_insight(insight: PriceInsight | None, rows: Iterable[Any]) -> PriceInsight | None:
@@ -9594,7 +9649,10 @@ def _run_enriched_path(  # noqa: PLR0912, PLR0915 — one weave's outcome arms, 
                     gf_mode,
                     gf_headed,
                     separate_tickets="off" if unchecked else separate_tickets,
+                    cancelled=lambda: weave.cancel_called,
                 )
+            except _SearchCancelledError:
+                return
             except (typer.Exit, typer.Abort):  # an orderly exit is not a failure
                 raise
             except Exception as e:  # noqa: BLE001 - reported below; Matrix may still succeed
