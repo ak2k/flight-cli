@@ -1,6 +1,6 @@
 # pyright: reportPrivateUsage=false
-"""A Google board whose page answered several airport pairs is never called
-complete.
+"""A Google board whose page answered several airport pairs is called complete
+only where each pair's own page was read too: a one-way over 2 to 18 pairs.
 
 On the day the `rung_parity/` pages were read, NYC-LON listed 72 rows and none
 of the TAP flights EWR-LGW alone listed, so a filter that empties such a board
@@ -30,6 +30,8 @@ _LINE = (
     "a search of one pair at a time can list more."
 )
 _PAIRS = [("JFK", "LAX"), ("EWR", "LAX")]
+# 24 pairs, too many for a page each: two pages of 12 pairs.
+_MANY = (",".join(_EAST), "LAX,SFO")
 _ENVELOPE = ("--backend", "gflight", "--fast", "--format", "envelope")
 
 
@@ -54,13 +56,14 @@ def _replay(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     ("origin", "destination", "routing", "rows", "complete"),
     [
-        ("NYC", "LON", ("--routing", "O:TP+"), 0, False),
-        ("NYC", "LON", (), 72, False),
+        ("NYC,BOS", "LON", ("--routing", "O:TP+"), 0, False),
+        ("NYC,BOS", "LON", (), 72, False),
+        ("NYC", "LON", ("--routing", "O:TP+"), 6, True),
         ("EWR", "LGW", ("--routing", "O:TP+"), 6, True),
     ],
-    ids=["filtered-to-none", "unfiltered", "one-pair"],
+    ids=["filtered-to-none", "unfiltered", "each-pair-read", "one-pair"],
 )
-def test_a_search_over_several_pairs_is_not_complete(
+def test_a_search_over_pairs_not_read_alone_is_not_complete(
     origin: str,
     destination: str,
     routing: tuple[str, ...],
@@ -68,8 +71,7 @@ def test_a_search_over_several_pairs_is_not_complete(
     complete: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Red at bbdf8f7 for NYC-LON: zero TAP rows and `complete` true, where
-    EWR-LGW alone lists six."""
+    """EWR-LGW alone lists six TAP rows, and the page for several pairs none."""
     _replay(monkeypatch)
     argv = ["search", "--cash-only", "--no-google-url", "--no-matrix-url", origin, destination]
     result = CliRunner().invoke(
@@ -81,7 +83,7 @@ def test_a_search_over_several_pairs_is_not_complete(
 
 
 _SURFACES: dict[str, tuple[bool, tuple[str, ...], list[str]]] = {
-    "one-way": (False, (), ["Google Flights"]),
+    "one-way": (False, (), []),
     "round-trip": (True, ("-n", "1"), ["Google Flights"]),
     "two-cabins": (
         False,
@@ -101,12 +103,12 @@ _SURFACES: dict[str, tuple[bool, tuple[str, ...], list[str]]] = {
 def test_each_board_a_search_shows_names_its_own_combined_page(
     surface: str, origin: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Red at bbdf8f7 for two pairs, which printed no line and stayed complete."""
-    ret, extra, boards = _SURFACES[surface]
-    combined = origin != "JFK"
+    """Every board but the one-way's, which reads each pair's page."""
+    ret, extra, named = _SURFACES[surface]
+    boards = named if origin != "JFK" else []
     google = _Google([*_PAIRS, *((d, o) for o, d in _PAIRS)])
     env = _envelope_of(_search(monkeypatch, google, origin, "LAX", *extra, *_ENVELOPE, ret=ret))
-    assert (env["complete"], _said(env)) == (not combined, boards if combined else [])
+    assert (env["complete"], _said(env)) == (not boards, boards)
 
 
 @pytest.mark.parametrize("ret", [False, True], ids=["one-way", "round-trip"])
@@ -125,7 +127,9 @@ def test_two_codes_google_reads_as_one_airport_are_one_pair(
     origin: str, destination: str, combined: bool, ret: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """EuroAirport is BSL and MLH, and the page is asked for BSL either way. OKA
-    and NAH share a name in fli's table and are two airports."""
+    and NAH share a name in fli's table and are two airports. A one-way reads
+    each pair's page, so its board is complete either way."""
+    combined = combined and ret
     google = _Google([("JFK", "BSL"), ("BSL", "JFK"), ("JFK", "OKA")])
     argv = ("-n", "1", *_ENVELOPE)
     env = _envelope_of(_search(monkeypatch, google, origin, destination, *argv, ret=ret))
@@ -135,14 +139,13 @@ def test_two_codes_google_reads_as_one_airport_are_one_pair(
 def test_a_board_merged_from_combined_pages_is_not_complete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Red at bbdf8f7. 12 origins are two pages of six pairs each."""
     google = _Google([(o, "LAX") for o in _EAST])
-    env = _envelope_of(_search(monkeypatch, google, ",".join(_EAST), "LAX", *_ENVELOPE))
+    env = _envelope_of(_search(monkeypatch, google, *_MANY, *_ENVELOPE))
     assert (len(google.calls), env["complete"], _said(env)) == (2, False, ["Google Flights"])
 
 
 def test_the_line_is_on_stderr_beside_every_other_format(monkeypatch: pytest.MonkeyPatch) -> None:
-    result = _search(monkeypatch, _Google(_PAIRS), "JFK,EWR", "LAX", *_ENVELOPE[:3])
+    result = _search(monkeypatch, _Google(_PAIRS), *_MANY, *_ENVELOPE[:3])
     assert result.exit_code == 0, result.output
     assert _flat(result.stderr).count(_LINE) == 1, result.stderr
     assert _LINE not in _flat(result.stdout)
@@ -157,7 +160,7 @@ def test_a_combined_board_handed_to_matrix_is_not_said(monkeypatch: pytest.Monke
 
     monkeypatch.setattr(cli, "_run_matrix_path", matrix)
     argv = ("--routing", "O:TP+", "--format", "envelope")
-    env = _envelope_of(_search(monkeypatch, _Google(_PAIRS), "JFK,EWR", "LAX", *argv))
+    env = _envelope_of(_search(monkeypatch, _Google(_PAIRS), *_MANY, *argv))
     assert (env["backend"], env["complete"], _said(env)) == ("matrix", True, [])
 
 
@@ -189,7 +192,7 @@ def test_a_cross_check_calls_no_carrier_absent_from_a_combined_page(
     _weave(monkeypatch, gf_rows)
     monkeypatch.setattr(cli, "_gflight_results", search)
     argv = ("--enrich", "--format", "envelope")
-    env = _envelope_of(_search(monkeypatch, _Google(_PAIRS), "JFK,EWR", "LAX", *argv))
+    env = _envelope_of(_search(monkeypatch, _Google(_PAIRS), *_MANY, *argv))
     assert (env["complete"], _said(env)) == (False, ["Google Flights"])
     reasons = {r for row in env["cross_check"]["rows"] for r in row["reasons"]}
     assert "carrier_absent_google" not in reasons

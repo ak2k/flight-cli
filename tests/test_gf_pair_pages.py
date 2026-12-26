@@ -16,10 +16,11 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from conftest import capture_err
+from conftest import _page, capture_err
 from flight_cli import _gf_browser as gfb
 from flight_cli import _gflight_ids as gfid
 from flight_cli import cli
+from flight_cli._gf_common import PageFetch
 from flight_cli._gf_errors import (
     GfBackendError,
     GfThrottledError,
@@ -28,6 +29,7 @@ from flight_cli._gf_errors import (
 )
 from flight_cli._metro import GF_PAIR_WORKERS, MAX_GF_PAIR_PAGES, METRO_MEMBERS, gf_leg_pairs
 from flight_cli.domain import Leg, SearchOptions
+from test_envelope import _envelope_of
 from test_gf_chunked_search import (
     _DEP,
     _EAST,
@@ -40,6 +42,7 @@ from test_gf_chunked_search import (
     _row,
     _search,
 )
+from test_gf_server_error import _STUB
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -48,7 +51,9 @@ if TYPE_CHECKING:
 
 _NYC, _LON = METRO_MEMBERS["NYC"], METRO_MEMBERS["LON"]
 _PAIRS = [(o, d) for o in _NYC for d in _LON]
-_JSON = ("--backend", "gflight", "--fast", "--format", "json", "-n", "200")
+_FAST = ("--backend", "gflight", "--fast", "-n", "200")
+_JSON = (*_FAST, "--format", "json")
+_ENVELOPE = (*_FAST, "--format", "envelope")
 
 
 def test_an_itinerary_only_its_pair_page_holds_is_listed(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -160,6 +165,66 @@ def test_a_failed_pair_page_beside_an_empty_board_is_no_error(
     board = _board(monkeypatch, _Google([], refuse=refuse))
     assert board == []
     assert board.partial
+
+
+def _withholding(google: _Google, *withheld: Page) -> Callable[..., Any]:
+    """`google`, with the page Google serves without results for `withheld`."""
+
+    def call(filters: Any, **kw: Any) -> gfid.Board[gfid.GFlightWithId]:
+        board = google(filters, **kw)
+        if _asked(filters) in withheld:
+            html = _page(json.dumps(_STUB))
+            return gfid._rows_from_page_html(PageFetch(html, "https://www.google.com/", 200))
+        return board
+
+    return call
+
+
+_NOT_SERVED = (
+    "Google Flights: 1 of 18 airport-pair pages missing (EWR→LCY): "
+    "Google Flights served the page without results."
+)
+
+
+def test_a_pair_served_without_results_is_named_beside_the_others_fares(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    google = _Google(_PAIRS, added=lambda p: [_row(999, _DEP, "JFK", "LHR", 90.0)] * (p != _WHOLE))
+    held = _pair("EWR", "LCY")
+    env = _envelope_of(_search(monkeypatch, _withholding(google, held), "NYC", "LON", *_ENVELOPE))
+    numbers = {int(r["row"]["legs"][0]["flight_number"]) for c in env["results"] for r in c["rows"]}
+    assert numbers == {*range(len(_PAIRS)), 999}
+    assert env["complete"] is False
+    assert _NOT_SERVED in env["notes"]
+    assert [p for p, _ in google.calls].count(held) == 1
+
+
+@pytest.mark.parametrize("cap", [(), ("--max-price", "500")], ids=["no-cap", "price-cap"])
+def test_a_pair_served_without_results_is_not_read_as_no_flights(
+    monkeypatch: pytest.MonkeyPatch, cap: tuple[str, ...]
+) -> None:
+    """Every other page is a board with no flights."""
+    google = _withholding(_Google([]), _pair("EWR", "LCY"))
+    result = _search(monkeypatch, google, "NYC", "LON", *_FAST, *cap)
+    assert result.exit_code == 0, result.output
+    assert _NOT_SERVED in _flat(result.stderr)
+    said = _flat(result.stdout)
+    assert said.endswith(" on the pages that answered."), said
+    env = _envelope_of(_search(monkeypatch, google, "NYC", "LON", *_ENVELOPE, *cap))
+    assert env["complete"] is False
+
+
+def test_a_board_with_every_pair_read_is_complete(monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _envelope_of(_search(monkeypatch, _Google(_PAIRS), "NYC", "LON", *_ENVELOPE))
+    assert (env["complete"], env["notes"]) == (True, [])
+
+
+def test_two_codes_google_reads_as_one_airport_ask_no_pair_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    google = _Google([("JFK", "BSL")])
+    env = _envelope_of(_search(monkeypatch, google, "JFK", "BSL,MLH", *_ENVELOPE))
+    assert (len(google.calls), env["complete"]) == (1, True)
 
 
 def test_a_pair_with_no_flights_is_not_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -176,7 +176,7 @@ def _no_backoff(monkeypatch: pytest.MonkeyPatch) -> None:  # pyright: ignore[rep
 
 def _search(
     monkeypatch: pytest.MonkeyPatch,
-    google: _Google,
+    google: Callable[..., gfid.Board[gfid.GFlightWithId]],
     origin: str,
     destination: str,
     *extra: str,
