@@ -46,35 +46,66 @@ A non-2xx is deliberately NOT a shape error. "Google changed the page" sends a
 reader to re-derive the extract; "Google declined to serve" is usually an outage
 and needs no code change at all.
 
-Parity is measured, not assumed, and it holds per User-Agent token. For a
-multi-airport search Google serves a different board by the UA's token: under
-`HeadlessChrome` the 300 cheapest rows across every airport pair, under plain
-`Chrome` a curated ~75. Measured 2026-10-05 on NYC-LON 2026-11-04, same URL:
-curl_cffi's own `Chrome/146` UA and a headed Chrome read the same 72 rows from
-USD679; headless Chrome, and curl_cffi with only the token changed, read 300
-rows from USD488 (TP212/TP1328 EWR-OPO-LGW). A single airport pair (BOS-LHR,
-EWR-LGW, JFK-LAX) reads one board under either token. So every reader of a
-search page sends the token: rung 1 on each GET (`_gflight_ids._SEARCH_PAGE_UA`,
-curl_cffi's `chrome` UA with the token added, its version pinned by a test to
-curl_cffi's default Chrome profile and set per request so no other request on
-fli's session changes), headless Chrome by its own UA, and a `--gf-headed`
-window through a CDP `Emulation.setUserAgentOverride` set once in
-`_ensure_page`, which every later navigation on that page carries (booking,
-sellers, explore and the price graph too). Never set a headless page to plain
-`Chrome/`: that reads the curated board and loses the USD488 fare.
-`tests/test_gf_rung_parity.py` replays the nine pages behind these figures.
+Parity is measured, not assumed, and it holds per User-Agent token, because
+Google picks what it serves by that token. Both rungs send plain `Chrome`: rung
+1 on each GET (`_gflight_ids._SEARCH_PAGE_UA`, curl_cffi's `chrome` UA, its
+version pinned by a test to curl_cffi's default Chrome profile and set per
+request so no other request on fli's session changes), a `--gf-headed` window by
+its own UA, and headless Chrome, whose own UA says `HeadlessChrome`, through a
+CDP `Emulation.setUserAgentOverride` set once in `_ensure_page`
+(`_send_the_plain_chrome_token`), which every later navigation on that page
+carries (booking, sellers, explore and the price graph too).
 
-Under the token Google sometimes serves a page with no `ds:1` on it. On
-2026-10-05 that happened to 2 of 7 rung-1 reads of q01 and 1 of 4 headless
-Chrome reads, and the next read of the same URL carried the board. No failing
-body was captured. Rung 1 therefore reads such a page up to three times, each
-with the token (`_gflight_ids._read_search_page`, raised as
-`_BoardlessPageError`), and then refuses it. It never reads without the token:
-that gets the curated board, which can leave out the fare rung 2 lists (USD679
-where the token board starts at USD488). A `ds:1` that decodes to a layout we
-cannot read is still refused at one read. Rung 2 navigates such a page once
-more, two navigations in all (`_BOARDLESS_NAVIGATIONS`), since a navigation
-costs seconds where a GET costs one request.
+Never send `HeadlessChrome`. Measured 2026-12-25 on JFK-LAX 2027-01-24, one URL,
+rung 1, requests alternating 4 s apart: 0 of 4 reads under
+`HeadlessChrome/146` carried a board (HTTP 200, a `ds:1` of 2 entries), and 4 of
+4 under `Chrome/146` did (32 entries, 3 + 92 rows). Headless Chrome under its
+own UA got the same 2-entry page. Headless Chrome under the plain token was not
+measured there.
+
+A multi-airport board can be missing fares, even below the 300-row cap. Under
+plain `Chrome` one NYC-LON page read 214 rows on 2026-12-25, while the same
+search read one airport pair at a time gave 925 fares. MIA,FLL-NYC read 300
+rows, the cap, the same day. So a board with a page that answered several
+airport pairs is `Board.combined`, set by `cli._gflight_results` from the legs.
+Each path that shows it prints `Google Flights lists several airport pairs on
+one page, which can leave out some of their fares; ...` and narrows the envelope
+(`cli._note_combined_pairs`), so `complete` is false whether or not a filter left
+rows, and the cross-check calls no carrier absent from it. A board handed to
+Matrix prints no such line. A board built from a page per pair leaves the mark
+false.
+
+On 2026-12-25 the token did not change the fares a served board listed. It had
+on 2026-10-05: on NYC-LON 2026-11-04, same URL, `Chrome` read 72 rows from
+USD679 and `HeadlessChrome` 300 from USD488, so the plain board lacked the
+cheapest fare. A single airport pair (BOS-LHR, EWR-LGW, JFK-LAX) read one board
+under either. `tests/test_gf_rung_parity.py` replays the nine pages behind the
+2026-10-05 figures.
+
+The override carries `userAgentMetadata`: the browser's own client hints, read
+once a launch from `navigator.userAgentData` on `chrome://version`, a secure
+context that sends no request (`_client_hints`). Without it Chrome sends no
+`Sec-CH-UA*` header and leaves `navigator.userAgentData.brands` empty. With it, a
+headless page's UA, `Sec-CH-UA*` headers and `userAgentData` equal a headed
+window's of the same Chrome, on a first and a second navigation and on a page's
+own fetches (measured 2026-12-25, Google Chrome 159 on Linux against a loopback
+server that asks for every hint). The `--user-agent` launch switch is no
+substitute: it leaves the architecture, bitness, form factors and full versions
+empty. An override holds for its own page, so a second page needs its own.
+A Chrome that will not show that page (a policy can block it), or that leaves out
+any hint, is refused before any search page is asked for, as `_HINTS_REMEDY`
+rather than `_LAUNCH_REMEDY`: Chrome runs, and `--gf-headed` needs no hints page.
+
+Google sometimes serves a page with no `ds:1` on it, under either token: 5 of 20
+reads under plain `Chrome` on 2026-12-25, and 2 of 7 rung-1 reads of q01 and 1
+of 4 headless Chrome reads under `HeadlessChrome` on 2026-10-05. The next read
+of the same URL carried the board each time. No failing body was captured. Rung
+1 therefore reads such a page up to three times
+(`_gflight_ids._read_search_page`, raised as `_BoardlessPageError`), and then
+refuses it. A `ds:1` that decodes to a layout we cannot read is still refused at
+one read. Rung 2 navigates such a page once more, two navigations in all
+(`_BOARDLESS_NAVIGATIONS`), since a navigation costs seconds where a GET costs
+one request.
 
 A page whose `ds:1` holds Google's server error in place of the board is typed
 apart from one with no `ds:1` (`GfSearchServerError`; see
@@ -98,19 +129,14 @@ board a multi-city search or `--split` reads (`cli._one_way_boards`) prints its 
 line, labeled by its slice (`Google Flights CDG→JFK one-way stops at ...`) or
 leg (`return one-way`): once every leg answered, since the tickets drawn from
 it stop at its cap, or alone when it holds no ticket. It is a
-note, not a narrowing (`complete` stays true): on five same-run pairs every
-curated row priced at or below the cap was on the token board at the same
-price, and the curated-only rows started at USD1035. Two consequences follow.
-The Google Flights link the CLI prints opens the curated board in the user's
-own Chrome, so a multi-airport search can list a fare (USD488) that page does
-not show. And a routing-filtered multi-airport search loses the curated-only
-rows above the cap, which the cap line names, on a board the filter emptied
-too. The merged table is the exception: with Google's board empty it shows
-Matrix's rows, and prints no line. So does a search handed to Matrix, on every
-hand-off arm: the cap bounds the board Matrix replaced, not Matrix's answer
-(`tests/test_gf_throttle_handoff.py`). The cross-check document (`--enrich
---format json` or `envelope`) prints it, since its `search` half is Google's
-board.
+note, not a narrowing (`complete` stays true). A routing-filtered search of a
+capped board loses the matching rows above the cap, which the cap line names, on
+a board the filter emptied too. The merged table is the exception: with Google's
+board empty it shows Matrix's rows, and prints no line. So does a search handed
+to Matrix, on every hand-off arm: the cap bounds the board Matrix replaced, not
+Matrix's answer (`tests/test_gf_throttle_handoff.py`). The cross-check document
+(`--enrich --format json` or `envelope`) prints it, since its `search` half is
+Google's board.
 
 ## Four settings that look arbitrary and are not
 

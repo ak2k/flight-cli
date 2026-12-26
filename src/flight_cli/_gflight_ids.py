@@ -21,17 +21,17 @@ returns with distinct flight_ids.
 
 The page URL asks for the full board (`tfu=`, see
 `links.google_flights_search_page_url`), so every row Google has for a leg is
-parsed and a top-N is the caller's trim. A multi-airport board stops at
-Google's 300 cheapest rows, and says so (`_ROW_CAP`, `Board.capped_at`).
+parsed and a top-N is the caller's trim. A board of 300 rows stopped at Google's
+cap, and says so (`_ROW_CAP`, `Board.capped_at`).
 
 That page has two transports (`GfTransport`, `_one_call_laddered`): rung 1 is
 the curl_cffi GET below, rung 2 is a real Chrome navigating the same URL
 (`_gf_browser`), which earns a far larger rate budget. `auto` starts on rung 1
 and moves a search to rung 2 when a throttle outlasts the ladder
-(`_one_call_auto`). Both send the `HeadlessChrome` UA token, by which Google
-picks the board it serves a multi-airport search (`_SEARCH_PAGE_UA`), and both
-go through `_rows_from_page_html` — one parser, one set of verdicts about what
-a block means. A rung supplies bytes; it never gets to interpret them.
+(`_one_call_auto`). Both send a plain `Chrome` UA token (`_SEARCH_PAGE_UA`),
+since Google picks what it serves by that token, and both go through
+`_rows_from_page_html` — one parser, one set of verdicts about what a block
+means. A rung supplies bytes; it never gets to interpret them.
 """
 
 from __future__ import annotations
@@ -632,9 +632,9 @@ _DS_FLIGHTS_KEY = "ds:1"
 # that order because page order is what breaks a tie between equal fares once a
 # board is ordered by price (`fare_key`).
 _DS_ROW_BLOCKS = (2, 3)
-# The most rows one page serves across both blocks: a multi-airport board read
-# under the `HeadlessChrome` token stops there, at its cheapest 300 (measured
-# 2026-10-05 on seven NYC-LON pages, 5 + 295 each).
+# The most rows one page serves across both blocks: a multi-airport board stops
+# there, at its cheapest 300 (measured 2026-10-05 on seven NYC-LON pages, 5 +
+# 295 each, and 2026-12-25 on MIA,FLL-NYC).
 _ROW_CAP = 300
 _SHAPE_ERROR_SAMPLE_REASONS = 3
 # What "this data is not a decodable flight row" means, in ONE place. The probe
@@ -1833,15 +1833,14 @@ def _is_transport_failure(e: BaseException) -> bool:
     return isinstance(e, curl_exc.RequestException) and code in _retryable_curl_codes()
 
 
-# The board Google serves a multi-airport search follows this token: under
-# `HeadlessChrome` it is the 300 cheapest rows across every airport pair, under
-# `Chrome` a curated ~75 that can leave the cheapest pair's fare out. Rung 2's
-# headless Chrome sends the token, so rung 1 sends it too and both read one
-# board. This is curl_cffi's own `chrome` UA with the token added; a test pins
-# its version to curl_cffi's default Chrome profile.
+# Google picks what it serves by this token. `HeadlessChrome` gets a page whose
+# `ds:1` holds no flights (0 of 4 reads carried a board, against 4 of 4 under
+# `Chrome`, measured 2026-12-25 on JFK-LAX). Rung 2 sends the plain token too,
+# so both read one board. This is curl_cffi's own `chrome` UA; a test pins its
+# version to curl_cffi's default Chrome profile.
 _SEARCH_PAGE_UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) HeadlessChrome/146.0.0.0 Safari/537.36"
+    "(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
 )
 
 
@@ -1879,7 +1878,7 @@ def _get_search_page(client: Any, url: str) -> Any:
             url,
             impersonate="chrome",
             # Per request, never on the session: every other request fli makes
-            # on this thread's session keeps curl_cffi's own UA.
+            # on this thread's session is left as fli built it.
             headers={"User-Agent": _SEARCH_PAGE_UA},
             allow_redirects=True,
             # fli's own value, imported rather than copied: it is the one that
@@ -2235,8 +2234,11 @@ class Board[T](list[T]):
     `separate_hidden` counts the separate-ticket itineraries a search asked to
     hide, and `separate_failed` is why the Cheapest tab, where those are listed,
     went unread. `capped_at` maps a currency to the highest fare on a page
-    priced in it that stopped at Google's row cap (`_ROW_CAP`): every fare in
-    that currency at or below it is listed, and a dearer one may be missing.
+    priced in it that stopped at Google's row cap (`_ROW_CAP`): a dearer one may
+    be missing, and every fare in that currency at or below it is listed unless
+    the board is `combined`. `combined` is set by the caller that knows the
+    search's airports: a page on the board answered several airport pairs, and
+    such a page can leave out fares a page for one of them lists.
     Empty when no page stopped there. A round trip carries the lowest of its
     outbound page's and its return pages' in each currency, and a board
     showing the Cheapest tab's separate tickets the lower of its own and the
@@ -2273,6 +2275,7 @@ class Board[T](list[T]):
         self.unread = unread
         self.capped_at: dict[str, float] = dict(capped_at or {})
         self.stop_drops: StopDrops | None = None
+        self.combined = False
         self.separate_hidden = separate_hidden
         self.separate_failed = separate_failed
         self.stopped = stopped
@@ -2319,10 +2322,10 @@ _BOARDLESS_NAVIGATIONS = 2
 
 class _BoardlessPageError(GfPageShapeError):
     """The page carried no `ds:1` payload that decodes, and no server error in
-    its place (`GfSearchServerError`). Under the token Google sometimes serves
-    such a page, and the next read of the URL carries the board, so either rung
-    reads it again (`_read_search_page`). A payload that decodes to a layout we
-    cannot read is a layout change, and is not."""
+    its place (`GfSearchServerError`). Google sometimes serves such a page, and
+    the next read of the URL carries the board, so either rung reads it again
+    (`_read_search_page`). A payload that decodes to a layout we cannot read is
+    a layout change, and is not."""
 
 
 # One itinerary, as `_deduped` and the round-trip pins tell them apart.
@@ -2558,10 +2561,7 @@ def _read_search_page(
     page is refused as one of `again`, and refused after `reads` fetches.
     Rung 1 leaves a server error to `retry_throttled`, which pauses first.
 
-    Every fetch sends the token, on either rung. Without it a multi-airport
-    search is served the curated board, which can leave out the cheapest fare
-    the token board lists, so a refusal that hands the search to Matrix is the
-    truer answer."""
+    Every fetch sends the same UA token, on either rung (`_SEARCH_PAGE_UA`)."""
     fetched = 1
     while True:
         try:

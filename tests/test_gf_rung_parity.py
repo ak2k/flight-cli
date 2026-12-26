@@ -1,16 +1,17 @@
 # pyright: reportPrivateUsage=false
 """Both Google rungs read one board for one query.
 
-For a multi-airport search Google serves a different board depending on the
-User-Agent's token: under `HeadlessChrome` the 300 cheapest rows across every
-airport pair, under `Chrome` a curated ~75. Rung 2's headless Chrome sends the
-token, so rung 1 sends it too.
+Google picks what it serves by the User-Agent's token, and both rungs send plain
+`Chrome`: `HeadlessChrome` is answered with a page that holds no flights. On the
+day these pages were read, NYC-LON had 300 rows under that token and 72 under
+`Chrome`.
 
 The `rung_parity/` fixtures are the gzip'd `ds:1` of live pages, one search
-each read three ways: curl_cffi's own UA ("curated"), curl_cffi with the token
-("token"), and rung 2's Chrome ("chrome"). NYC-LON 2026-11-04 is the
-multi-airport query; BOS-LHR, EWR-LGW and JFK-LAX are single airport pairs,
-whose board is the same under either UA.
+each read three ways, named in the file: curl_cffi's own plain `Chrome` UA
+(`curated`), curl_cffi with the `HeadlessChrome` token (`token`), and headless
+Chrome's own UA (`chrome`). NYC-LON 2026-11-04 is the multi-airport query;
+BOS-LHR, EWR-LGW and JFK-LAX are single airport pairs, whose board is the same
+under either UA.
 """
 
 from __future__ import annotations
@@ -40,20 +41,23 @@ from flight_cli._gf_common import PageFetch
 from flight_cli._gf_errors import GfPageShapeError
 from flight_cli.domain import Leg, SearchOptions
 from flight_cli.models import SearchResult
+from test_gf_browser import _HEADED_UA, _HEADLESS_UA, _FakePage, _install, _page_of
+from test_gf_browser import _FakeResponse as _FakeNavigation
 from test_gf_full_board import _DEP, _RET, _SEARCH, _URL, _no_matrix, _one_way_filters
 
 if TYPE_CHECKING:
+    import pathlib
     from collections.abc import Callable
 
 _DIR = GFLIGHT_PAGE_DIR / "rung_parity"
 _MATRIX = FIXTURE_DIR / "matrix_currency" / "specific_jfk_lhr_rt_gbp_resp.json"
-_HEADLESS_UA = (
+_PLAIN_UA = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) HeadlessChrome/146.0.0.0 Safari/537.36"
+    "(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
 )
 _FLI_HEADERS = {"content-type": "application/x-www-form-urlencoded;charset=UTF-8"}
-# What a token read is sometimes served live, on either rung: a page with no
-# `ds:1` on it, where the next read of the same URL carries the board.
+# What a read is sometimes served live, on either rung: a page with no `ds:1` on
+# it, where the next read of the same URL carries the board.
 _NO_BOARD = "<!doctype html><html><body></body></html>"
 
 
@@ -76,11 +80,11 @@ def _shape(board: list[gfid.GFlightWithId]) -> tuple[int, float]:
 
 class _UaSession:
     """fli's per-thread curl_cffi session, serving the board Google serves the
-    User-Agent a request carries. The first `boardless` token reads are served a
+    User-Agent a request carries. The first `boardless` plain reads are served a
     page with no board on it."""
 
-    def __init__(self, *, curated: str, headless: str, boardless: int = 0) -> None:
-        self._curated, self._headless, self._boardless = curated, headless, boardless
+    def __init__(self, *, plain: str, headless: str, boardless: int = 0) -> None:
+        self._plain, self._headless, self._boardless = plain, headless, boardless
         self.headers = dict(_FLI_HEADERS)
         self.cookies = _NullCookies()
         self.uas: list[str] = []
@@ -89,12 +93,12 @@ class _UaSession:
         sent: dict[str, str] = {**self.headers, **(kw.get("headers") or {})}
         ua = next((v for k, v in sent.items() if k.lower() == "user-agent"), "")
         self.uas.append(ua)
-        if "HeadlessChrome/" not in ua:
-            return _FakeResponse(text=self._curated)
+        if "HeadlessChrome/" in ua:
+            return _FakeResponse(text=self._headless)
         if self._boardless:
             self._boardless -= 1
             return _FakeResponse(text=_NO_BOARD)
-        return _FakeResponse(text=self._headless)
+        return _FakeResponse(text=self._plain)
 
 
 class _UaClient:
@@ -106,41 +110,43 @@ class _UaClient:
         return self._session_obj
 
 
-class _Chrome:
-    """Rung 2's session, serving what its navigations read in turn, the last
-    page again once the others are spent."""
-
-    def __init__(self, *pages: str) -> None:
-        self._pages = list(pages)
-        self.navigations = 0
-
-    def get_html(self, _url: str) -> PageFetch:
-        self.navigations += 1
-        html = self._pages.pop(0) if len(self._pages) > 1 else self._pages[0]
-        return PageFetch(html, _URL, 200)
+# What Google answers the `HeadlessChrome` token with: a `ds:1` of two entries,
+# which holds no board.
+_REFUSED = _page("[null,null]")
 
 
-def _chrome_serving(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
-    def session(*, headed: bool) -> _Chrome:
-        return _Chrome(_html(name))
+def _chrome(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, *pages: str, headed: bool = False
+) -> _FakePage:
+    """Rung 2's Chrome, launched by the real session. Its navigations are
+    served `pages` in turn, the last again once the others are spent, or
+    `_REFUSED` where the User-Agent in effect says `HeadlessChrome`."""
 
-    monkeypatch.setattr(_gf_browser, "session", session)
+    def serving(html: str) -> Callable[[str], _FakeNavigation]:
+        def answer(ua: str) -> _FakeNavigation:
+            body = _REFUSED if "HeadlessChrome/" in ua else html
+            return _FakeNavigation(body=body, url=_URL, status=200, body_error=None)
+
+        return answer
+
+    pw = _install(monkeypatch, tmp_path, outcomes=[serving(html) for html in pages])
+    pw.chromium._context.user_agent = _HEADED_UA if headed else _HEADLESS_UA
+    return _page_of(pw)
 
 
-def _chrome(monkeypatch: pytest.MonkeyPatch, *pages: str) -> _Chrome:
-    chrome = _Chrome(*pages)
-
-    def session(*, headed: bool) -> _Chrome:
-        return chrome
-
-    monkeypatch.setattr(_gf_browser, "session", session)
-    return chrome
+def _read_by_chrome(*, headed: bool = False) -> gfid.Board[gfid.GFlightWithId]:
+    """Rung 2's board, its session closed as a search closes it."""
+    transport = gfid.GfTransport(mode="browser", headed=headed)
+    try:
+        return gfid._one_call_laddered(_one_way_filters(), transport)
+    finally:
+        _gf_browser.close_thread_session()
 
 
 def _serve(
-    monkeypatch: pytest.MonkeyPatch, *, curated: str, headless: str, boardless: int = 0
+    monkeypatch: pytest.MonkeyPatch, *, plain: str, headless: str, boardless: int = 0
 ) -> _UaSession:
-    session = _UaSession(curated=_html(curated), headless=_html(headless), boardless=boardless)
+    session = _UaSession(plain=_html(plain), headless=_html(headless), boardless=boardless)
     monkeypatch.setattr(gfid, "get_client", lambda: _UaClient(session))
     return session
 
@@ -152,41 +158,53 @@ _SINGLE_PAIRS = [
 ]
 
 
+@pytest.mark.parametrize("headed", [False, True], ids=["headless", "headed"])
 @pytest.mark.parametrize(
-    ("curated", "headless", "chrome"),
-    [
-        ("ds1_nyc_lon_curated", "ds1_nyc_lon_token", "ds1_nyc_lon_chrome"),
-        *((curated, headless, headless) for curated, headless in _SINGLE_PAIRS),
-    ],
+    ("plain", "headless"),
+    [("ds1_nyc_lon_curated", "ds1_nyc_lon_token"), *_SINGLE_PAIRS],
     ids=["nyc-lon", "bos-lhr", "ewr-lgw", "jfk-lax"],
 )
 def test_both_rungs_read_one_board(
-    curated: str,
+    plain: str,
     headless: str,
-    chrome: str,
+    headed: bool,
     gf_session: Callable[..., Any],
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
 ) -> None:
-    """Red at the base for nyc-lon alone: rung 1 sent curl_cffi's `Chrome/` UA
-    and read the curated 72 rows from USD679, where rung 2 read 300 from USD488.
-    A single airport pair is one board under either UA, so its case is green at
-    the base too."""
+    """Red at 0062f4c for nyc-lon, where rung 1 sent `HeadlessChrome` and read
+    300 rows from USD488 while a plain `Chrome` reads 72 from USD679, and for
+    every headless case, where Chrome kept its own UA."""
     gf_session()
-    _serve(monkeypatch, curated=curated, headless=headless)
-    _chrome_serving(monkeypatch, chrome)
-    filters = _one_way_filters()
-    http = gfid._one_call_laddered(filters, gfid.HTTP_TRANSPORT)
-    browser = gfid._one_call_laddered(filters, gfid.GfTransport(mode="browser"))
-    assert _shape(http) == _shape(browser)
+    _serve(monkeypatch, plain=plain, headless=headless)
+    chrome = _chrome(monkeypatch, tmp_path, _html(plain), headed=headed)
+    http = gfid._one_call_laddered(_one_way_filters(), gfid.HTTP_TRANSPORT)
+    assert _shape(http) == _shape(_read_by_chrome(headed=headed))
+    assert len(chrome.gotos) == 1
+
+
+def test_chrome_under_its_own_headless_token_reads_no_board(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """What makes the parity cases discriminate: with no override, the board
+    they read is refused."""
+
+    def left_alone(_context: Any, _page: Any) -> None:
+        return None
+
+    monkeypatch.setattr(_gf_browser, "_send_the_plain_chrome_token", left_alone)
+    _chrome(monkeypatch, tmp_path, _html("ds1_jfk_lax_curated"))
+    with pytest.raises(GfPageShapeError, match="ds:1 decoded to 2 top-level entries"):
+        _read_by_chrome()
 
 
 @pytest.mark.parametrize(
-    ("curated", "headless"), _SINGLE_PAIRS, ids=["bos-lhr", "ewr-lgw", "jfk-lax"]
+    ("plain", "headless"), _SINGLE_PAIRS, ids=["bos-lhr", "ewr-lgw", "jfk-lax"]
 )
-def test_a_single_airport_pair_is_one_board_under_either_ua(curated: str, headless: str) -> None:
+def test_a_single_airport_pair_is_one_board_under_either_ua(plain: str, headless: str) -> None:
     """Green at the base and the tip: the fixtures' own fact, which is what keeps
     a single-airport search's answer unchanged by the token."""
-    assert _shape(_board(curated)) == _shape(_board(headless))
+    assert _shape(_board(plain)) == _shape(_board(headless))
 
 
 def test_the_multi_airport_boards_differ_by_ua() -> None:
@@ -198,106 +216,113 @@ def test_the_multi_airport_boards_differ_by_ua() -> None:
 
 
 @pytest.mark.parametrize("cheapest", [False, True], ids=["board", "cheapest-tab"])
-def test_a_search_page_get_carries_the_token_and_the_session_gains_none(
+def test_a_search_page_get_carries_the_plain_ua_and_the_session_gains_none(
     cheapest: bool, gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Red at the base, which sent no User-Agent of its own and so curl_cffi's
-    `Chrome/146`. The session's headers are what fli set, before and after: a
-    header set there would ride every other request fli makes on this thread."""
+    """Red at 0062f4c, which sent `HeadlessChrome/146`. The session's
+    headers are what fli set, before and after: a header set there would ride
+    every other request fli makes on this thread."""
     gf_session()
-    session = _serve(monkeypatch, curated="ds1_jfk_lax_curated", headless="ds1_jfk_lax_token")
+    session = _serve(monkeypatch, plain="ds1_jfk_lax_curated", headless="ds1_jfk_lax_token")
     gfid._one_call_laddered(_one_way_filters(), gfid.HTTP_TRANSPORT, cheapest=cheapest)
-    assert (session.uas, session.headers) == ([_HEADLESS_UA], _FLI_HEADERS)
+    assert (session.uas, session.headers) == ([_PLAIN_UA], _FLI_HEADERS)
 
 
-def test_the_token_ua_is_curl_cffis_default_chrome() -> None:
-    """Red at the base, which had no such UA. A curl_cffi upgrade that moves
+def test_rung_one_never_sends_the_headless_token() -> None:
+    """Red at 0062f4c: Google answers the `HeadlessChrome` token with a page
+    that holds no flights."""
+    assert "HeadlessChrome" not in gfid._SEARCH_PAGE_UA
+
+
+def test_the_search_page_ua_is_curl_cffis_default_chrome() -> None:
+    """Red at 0062f4c, which named `HeadlessChrome`. A curl_cffi upgrade that moves
     the `chrome` alias fails here: the UA would then claim one Chrome while the
     TLS fingerprint is another's."""
     from curl_cffi.requests.impersonate import DEFAULT_CHROME
 
-    version = re.fullmatch(r".* HeadlessChrome/(\d+)\.0\.0\.0 Safari/537\.36", gfid._SEARCH_PAGE_UA)
+    version = re.fullmatch(r".* Chrome/(\d+)\.0\.0\.0 Safari/537\.36", gfid._SEARCH_PAGE_UA)
     assert version is not None
     assert f"chrome{version.group(1)}" == DEFAULT_CHROME
 
 
-# ───────────────────────── a token page with no board ─────────────────────────
+# ───────────────────────── a page with no board ─────────────────────────
 
 
-def test_a_token_page_with_no_board_is_read_again(
+def test_a_page_with_no_board_is_read_again(
     gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Red while one boardless page refused the leg: the next read of the same
-    URL carries the full board."""
+    URL carries the board."""
     gf_session()
     session = _serve(
-        monkeypatch, curated="ds1_nyc_lon_curated", headless="ds1_nyc_lon_token", boardless=1
+        monkeypatch, plain="ds1_nyc_lon_curated", headless="ds1_nyc_lon_token", boardless=1
     )
     board = gfid._one_call_laddered(_one_way_filters(), gfid.HTTP_TRANSPORT)
-    assert (_shape(board), session.uas) == ((300, 488.0), [_HEADLESS_UA, _HEADLESS_UA])
+    assert (_shape(board), session.uas) == ((72, 679.0), [_PLAIN_UA, _PLAIN_UA])
 
 
-def test_a_token_page_twice_with_no_board_is_read_a_third_time_with_the_token(
+def test_a_page_twice_with_no_board_is_read_a_third_time_with_the_same_ua(
     gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Red at ef32ded, whose third read dropped the token and answered the
-    curated 72 rows from USD679 where rung 2 read 300 from USD488."""
+    """Every read sends the UA rung 2 sends, so whichever one is answered reads
+    rung 2's board."""
     gf_session()
     session = _serve(
-        monkeypatch, curated="ds1_nyc_lon_curated", headless="ds1_nyc_lon_token", boardless=2
+        monkeypatch, plain="ds1_nyc_lon_curated", headless="ds1_nyc_lon_token", boardless=2
     )
     board = gfid._one_call_laddered(_one_way_filters(), gfid.HTTP_TRANSPORT)
-    assert (_shape(board), session.uas) == ((300, 488.0), [_HEADLESS_UA] * 3)
+    assert (_shape(board), session.uas) == ((72, 679.0), [_PLAIN_UA] * 3)
 
 
-def test_a_page_with_no_board_is_refused_after_three_token_reads(
+def test_a_page_with_no_board_is_refused_after_three_reads(
     gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Red at ef32ded, whose third read dropped the token. Three bound what a
-    page whose layout really changed costs before it is refused."""
+    """Three reads bound what a page whose layout really changed costs before it
+    is refused."""
     gf_session()
-    session = _UaSession(curated=_NO_BOARD, headless=_NO_BOARD)
+    session = _UaSession(plain=_NO_BOARD, headless=_NO_BOARD)
     monkeypatch.setattr(gfid, "get_client", lambda: _UaClient(session))
     with pytest.raises(GfPageShapeError, match="no readable ds:1 payload"):
         gfid._one_call_laddered(_one_way_filters(), gfid.HTTP_TRANSPORT)
-    assert session.uas == [_HEADLESS_UA] * 3
+    assert session.uas == [_PLAIN_UA] * 3
 
 
-def test_a_search_whose_token_pages_carry_no_board_is_refused(
+def test_a_search_whose_pages_carry_no_board_is_refused(
     gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Red at ef32ded, which answered from the curated board at USD679 and
-    called it complete. That board can leave out the fare rung 2 lists, so the
-    search says it read no board rather than answering from it."""
+    """No read falls back to another UA, whose page can be a different board, so
+    the search says it read no board."""
     gf_session()
-    session = _UaSession(curated=_answered("ds1_nyc_lon_curated"), headless=_NO_BOARD)
+    session = _UaSession(plain=_NO_BOARD, headless=_answered("ds1_nyc_lon_token"))
     monkeypatch.setattr(gfid, "get_client", lambda: _UaClient(session))
     monkeypatch.setattr(cli, "_run_matrix_path", _no_matrix)
     argv = [*_SEARCH, "NYC", "LON", "--dep", _DEP.isoformat(), "--fast", "--format", "json"]
     result = CliRunner().invoke(cli.app, argv)
-    assert (result.exit_code, result.stdout, session.uas) == (1, "", [_HEADLESS_UA] * 3)
+    assert (result.exit_code, result.stdout, session.uas) == (1, "", [_PLAIN_UA] * 3)
     assert "no readable ds:1 payload" in " ".join(result.stderr.split())
 
 
 @pytest.mark.parametrize("headed", [False, True], ids=["headless", "headed"])
 def test_a_chrome_page_with_no_board_is_navigated_again(
-    headed: bool, monkeypatch: pytest.MonkeyPatch
+    headed: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
     """Red at ef32ded, which refused the leg as a page-shape change at one
     navigation where rung 1 reads the same page again and lists its board."""
-    chrome = _chrome(monkeypatch, _NO_BOARD, _html("ds1_nyc_lon_chrome"))
-    transport = gfid.GfTransport(mode="browser", headed=headed)
-    board = gfid._one_call_laddered(_one_way_filters(), transport)
-    assert (_shape(board), chrome.navigations) == ((300, 488.0), 2)
+    pages = (_NO_BOARD, _html("ds1_nyc_lon_curated"))
+    chrome = _chrome(monkeypatch, tmp_path, *pages, headed=headed)
+    board = _read_by_chrome(headed=headed)
+    assert (_shape(board), len(chrome.gotos)) == ((72, 679.0), 2)
 
 
-def test_a_chrome_page_twice_with_no_board_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_chrome_page_twice_with_no_board_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
     """Red at ef32ded, which refused at one navigation. A navigation costs
     seconds where a rung-1 read costs one request, so two bound it."""
-    chrome = _chrome(monkeypatch, _NO_BOARD)
+    chrome = _chrome(monkeypatch, tmp_path, _NO_BOARD)
     with pytest.raises(GfPageShapeError, match="no readable ds:1 payload"):
-        gfid._one_call_laddered(_one_way_filters(), gfid.GfTransport(mode="browser"))
-    assert chrome.navigations == 2
+        _read_by_chrome()
+    assert len(chrome.gotos) == 2
 
 
 # ───────────────────────── the board's row cap ─────────────────────────
@@ -511,8 +536,8 @@ def _cap_lines(text: str) -> list[str]:
 def test_a_capped_board_says_where_it_stops_once(
     fmt: tuple[str, ...], gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Red at the base, which printed no line. A note in the envelope, not a
-    narrowing: every fare at or below the cap is on the board."""
+    """Red at the base, which printed no line. A note in the envelope;
+    `complete` is false because one page answered every NYC-LON pair."""
     gf_session(_answered("ds1_nyc_lon_token"))
     monkeypatch.setattr(cli, "_run_matrix_path", _no_matrix)
     result = CliRunner().invoke(cli.app, _search("--fast", *fmt), env={"COLUMNS": "250"})
@@ -520,7 +545,7 @@ def test_a_capped_board_says_where_it_stops_once(
     assert _cap_lines(" ".join(result.stderr.split())) == [_CAP_LINE]
     if fmt[-1:] == ("envelope",):
         env = json.loads(result.stdout)
-        assert (env["backend"], env["complete"]) == ("gflight", True)
+        assert (env["backend"], env["complete"]) == ("gflight", False)
         assert _cap_lines(" ".join(env["notes"])) == [_CAP_LINE]
 
 
@@ -610,7 +635,7 @@ def test_a_capped_board_the_routing_emptied_still_names_its_cap(
     result = CliRunner().invoke(cli.app, argv)
     assert result.exit_code == 0, result.output
     env = json.loads(result.stdout)
-    assert (env["backend"], env["complete"], env["results"][0]["rows"]) == ("gflight", True, [])
+    assert (env["backend"], env["complete"], env["results"][0]["rows"]) == ("gflight", False, [])
     assert _cap_lines(" ".join(result.stderr.split())) == [_CAP_LINE]
     assert _cap_lines(" ".join(env["notes"])) == [_CAP_LINE]
 
@@ -687,5 +712,9 @@ def test_the_cross_check_document_names_the_cap_of_a_board_the_routing_emptied(
     assert _cap_lines(" ".join(result.stderr.split())) == [_CAP_LINE]
     if fmt == "envelope":
         env = json.loads(result.stdout)
-        assert (env["backend"], env["complete"], env["results"][0]["rows"]) == ("gflight", True, [])
+        assert (env["backend"], env["complete"], env["results"][0]["rows"]) == (
+            "gflight",
+            False,
+            [],
+        )
         assert _cap_lines(" ".join(env["notes"])) == [_CAP_LINE]

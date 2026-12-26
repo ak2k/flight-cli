@@ -10,10 +10,9 @@ results from an IP that was simultaneously throttling curl_cffi.
 This module supplies **bytes only**. `_gflight_ids._rows_from_page_html` reads
 them, exactly as it reads rung 1's, so there is one parser and one set of
 verdicts about what a block means. Both rungs read one board because both send
-the `HeadlessChrome` UA token, by which Google picks the board it serves a
-multi-airport search; a headed window is given it (`_send_the_headless_token`).
-Measured 2026-10-05 on NYC-LON: 300 rows from USD488 under the token, a curated
-72 from USD679 without it. A single airport pair reads one board either way.
+a plain `Chrome` UA token, by which Google picks what it serves. Headless Chrome
+says `HeadlessChrome` by default, which Google answers with a page that holds no
+flights, so its token is replaced (`_send_the_plain_chrome_token`).
 
 Three things are deliberate and easy to undo by accident:
 
@@ -137,6 +136,12 @@ _INSTALL_HINT = (
 _LAUNCH_REMEDY = (
     "Install Chrome (`uvx --from patchright patchright install chrome`), or point "
     f"`{_BROWSER_BIN_ENV}` at an existing binary. {BROWSER_DEFAULT_REMEDY}"
+)
+
+# Chrome runs, so installing it changes nothing; a headed window reads no hints page.
+_HINTS_REMEDY = (
+    "`flight search`, `calendar` and `explore` take `--gf-headed`, which opens a window "
+    f"that needs no such page. {BROWSER_DEFAULT_REMEDY}"
 )
 
 
@@ -725,11 +730,11 @@ class GfBrowserSession:
             )
             _seed_consent_cookie(self._context)
             self._page = self._context.new_page()
-            if self._headed:
-                _send_the_headless_token(self._context, self._page)
+            _send_the_plain_chrome_token(self._context, self._page)
         # Any launch failure — missing Chrome, locked profile, driver crash — is one
         # typed refusal to the caller, who cannot act on the distinctions patchright
-        # draws. Only the wording differs, by whether `start()` returned.
+        # draws. Only the wording differs, by whether `start()` returned and whether
+        # the Chrome that then ran would tell its client hints.
         except Exception as e:
             # Read before anything below can change it. A stop that already ran,
             # or whose latch is already set, is what made this step fail, so the
@@ -751,6 +756,8 @@ class GfBrowserSession:
             self.close()
             if interrupted:
                 raise KeyboardInterrupt from e
+            if isinstance(e, GfBrowserUnavailableError):
+                raise  # `_client_hints` already named what failed
             raise _launch_failure(profile, _detail(e)) from e
         # The launch block's broad `except Exception` above calls `close()`; an
         # interrupt skips it, so this is where the launch records that patchright
@@ -832,24 +839,79 @@ def _seed_consent_cookie(context: Any) -> None:
         log.debug("could not seed the gflight consent cookie: %s", e)
 
 
-def _send_the_headless_token(context: Any, page: Any) -> None:
-    """Make a headed window's User-Agent say `HeadlessChrome`, as a headless
-    one's already does.
+def _send_the_plain_chrome_token(context: Any, page: Any) -> None:
+    """Make a headless page's User-Agent say `Chrome`, as a headed window's
+    already does.
 
-    Google serves a multi-airport search a different board by that token: under
-    it the 300 cheapest rows across every airport pair, under plain `Chrome` a
-    curated ~75. Headless Chrome and rung 1 both send it, so a headed window
-    without it would read a board the default search never shows. Set once on
-    the session's one page, so every navigation on it carries the token. A UA
-    that already has it is left alone, and a headless page is never set to
-    plain `Chrome/`: that reads the curated board."""
+    Google answers the `HeadlessChrome` token with a page that holds no flights
+    (`_gflight_ids._SEARCH_PAGE_UA`). Set once on the session's one page, so
+    every navigation on it carries the plain token. The override names the
+    browser's own client hints, because one that names none stops Chrome sending
+    its `Sec-CH-UA` headers and empties `navigator.userAgentData`."""
     cdp = context.new_cdp_session(page)
     ua = str(cdp.send("Browser.getVersion")["userAgent"])
-    if "HeadlessChrome/" not in ua:
+    if "HeadlessChrome/" in ua:
         cdp.send(
             "Emulation.setUserAgentOverride",
-            {"userAgent": ua.replace(" Chrome/", " HeadlessChrome/")},
+            {
+                "userAgent": ua.replace("HeadlessChrome/", "Chrome/"),
+                "userAgentMetadata": _client_hints(context),
+            },
         )
+
+
+# `navigator.userAgentData` exists only in a secure context, which a blank page is
+# not. This page is one, and loading it sends no request.
+_HINTS_PAGE_URL = "chrome://version"
+_READ_HINTS_JS = """() => navigator.userAgentData.getHighEntropyValues([
+    "architecture", "bitness", "formFactors", "fullVersionList", "model",
+    "platformVersion", "uaFullVersion", "wow64",
+])"""
+# Those, and the three Chrome gives unasked.
+_HINT_NAMES = (
+    "architecture",
+    "bitness",
+    "brands",
+    "formFactors",
+    "fullVersionList",
+    "mobile",
+    "model",
+    "platform",
+    "platformVersion",
+    "uaFullVersion",
+    "wow64",
+)
+
+
+def _client_hints(context: Any) -> dict[str, Any]:
+    """This browser's own client hints, as `userAgentMetadata` takes them. A
+    headless Chrome's are a headed window's.
+
+    Read on a page of its own, so the session's page keeps no extra history
+    entry. Not closed in a `finally`: after an interrupt unwinds a call, another
+    one spins (`GfBrowserSession.close`), and a failed launch closes the context."""
+    page = context.new_page()
+    try:
+        page.goto(_HINTS_PAGE_URL, wait_until=_WAIT_UNTIL, timeout=_NAV_TIMEOUT_MS)
+        hints: dict[str, Any] = dict(page.evaluate(_READ_HINTS_JS))
+        _require_every_hint(hints)
+        hints["fullVersion"] = hints.pop("uaFullVersion")
+    except Exception as e:
+        raise GfBrowserUnavailableError(
+            f"Chrome started but could not read its own client hints from {_HINTS_PAGE_URL}, "
+            f"which a headless Google Flights page has to send: {_detail(e)}",
+            remedy=_HINTS_REMEDY,
+        ) from e
+    page.close()
+    return hints
+
+
+def _require_every_hint(hints: dict[str, Any]) -> None:
+    """Only `None` counts as missing: a desktop Chrome's `model` is empty and its
+    `mobile` false."""
+    missing = [name for name in _HINT_NAMES if hints.get(name) is None]
+    if missing:
+        raise LookupError(f"it did not give {', '.join(missing)}")
 
 
 def _launch_target() -> dict[str, str]:
