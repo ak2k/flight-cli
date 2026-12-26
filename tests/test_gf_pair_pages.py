@@ -846,3 +846,35 @@ def test_a_throttled_tab_and_the_pairs_after_it_spend_one_ladder(
     pair_reads = len(google.calls) - 1
     assert 1 <= pair_reads <= 2, "at most one read for each worker in flight"
     assert env["complete"] is False
+
+
+def test_a_failed_combined_page_leaves_its_tabs_room_to_the_next(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """17 airports to one leave room for one of the two Cheapest tabs."""
+    origins = _MANY[:17]
+    first, second = ((half, ("LAX",)) for half in (origins[:9], origins[9:]))
+    google = _Google(
+        [(o, "LAX") for o in origins],
+        refuse=lambda page: GfUpstreamStatusError(503) if page == first else None,
+        marked=lambda page: [_marked(_row(960, _DEP, "FLL", "LAX", 50.0))] * (page == second),
+    )
+    env = _envelope_of(_search(monkeypatch, google, ",".join(origins), "LAX", *_ENVELOPE))
+    assert google.cheapest == [second]
+    assert min(r["price"] for c in env["results"] for r in c["rows"]) == 50
+    assert not [n for n in env["notes"] if n.startswith(_TABS_UNREAD)]
+    assert env["complete"] is False
+
+
+def test_a_refused_tab_counts_against_the_page_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    origins = _MANY[:17]
+    google = _Google(
+        [(o, "LAX") for o in origins], refuse_cheapest=lambda _page: GfUpstreamStatusError(503)
+    )
+    result = _search(monkeypatch, google, ",".join(origins), "LAX", *_ENVELOPE)
+    env = _envelope_of(result)
+    assert google.cheapest == [(origins[:9], ("LAX",))]
+    assert len(google.calls) == 2 + 17
+    said = " ".join(env["notes"])
+    assert f"{_TABS_UNREAD} Google Flights returned HTTP 503." in said
+    assert "no room for those of 1 of the 2 combined pages" in said
