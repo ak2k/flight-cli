@@ -370,20 +370,23 @@ def test_chrome_reads_the_pair_pages_one_at_a_time_on_one_session(
 def test_a_transport_failure_after_a_throttle_still_moves_the_pages_left_to_chrome(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The network fails one page in flight once the throttle has stopped the rest."""
+    """The network fails one page in flight after the throttle has failed the others."""
     down = _pair("JFK", "LHR")
-    stopped = threading.Event()
+    stops: list[GfBackendError] = []
+    throttled = threading.Event()
     record = cli._PageAsk._stopped
 
     def recorded(self: cli._PageAsk, i: int, e: GfBackendError) -> None:
         record(self, i, e)
-        stopped.set()
+        stops.append(e)
+        if len(stops) == GF_PAIR_WORKERS - 1:
+            throttled.set()
 
     def refuse(page: Page) -> Exception | None:
         if page == _WHOLE:
             return None
         if page == down:
-            assert stopped.wait(5)
+            assert throttled.wait(5)
             return GfTransportError("connection reset")
         return GfThrottledError("rate-limited")
 
@@ -397,6 +400,7 @@ def test_a_transport_failure_after_a_throttle_still_moves_the_pages_left_to_chro
     monkeypatch.setattr(gfid, "_one_call_browser", browser)
     buf = capture_err(monkeypatch)
     board = _board(monkeypatch, _all_workers_first(_Google(_PAIRS, refuse=refuse)), "auto")
+    assert isinstance(stops[GF_PAIR_WORKERS - 1], GfTransportError)
     assert [p for p, _ in chrome.calls] == [_pair(o, d) for o, d in _PAIRS if _pair(o, d) != down]
     assert board.partial
     assert "1 of 18 airport-pair pages missing (JFK→LHR)" in _flat(buf.getvalue())
