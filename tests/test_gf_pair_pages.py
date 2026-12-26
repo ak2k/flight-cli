@@ -15,6 +15,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from typer.testing import CliRunner
 
 from conftest import _page, capture_err
 from flight_cli import _gf_browser as gfb
@@ -37,6 +38,7 @@ from test_gf_chunked_search import (
     _codes,
     _flat,
     _Google,
+    _marked,
     _no_backoff,  # noqa: F401  # pyright: ignore[reportUnusedImport] - autouse fixture
     _numbers,
     _row,
@@ -613,3 +615,72 @@ def test_an_empty_envelope_with_every_page_read_speaks_of_the_search(
     env = _envelope_of(_search(monkeypatch, _Google([]), "JFK,EWR", "LAX", *_ENVELOPE))
     assert env["complete"] is True
     assert "results: no itinerary in any cabin asked" in env["notes"]
+
+
+_EWR_MISSING = {_pair("EWR", "LAX"): GfUpstreamStatusError(503)}.get
+_AUTO = ("search", "--no-google-url", "--no-matrix-url", "JFK,EWR", "LAX", "--fast")
+
+
+def _handed_over(
+    monkeypatch: pytest.MonkeyPatch, google: _Google, *extra: str
+) -> tuple[str, list[tuple[Leg, ...]]]:
+    """What `auto` says on stderr as it hands JFK,EWR-LAX to Matrix, and the legs handed."""
+    handed: list[tuple[Leg, ...]] = []
+
+    def matrix(*, legs: tuple[Leg, ...], **_kw: object) -> None:
+        handed.append(legs)
+
+    monkeypatch.setattr(cli, "_run_matrix_path", matrix)
+    monkeypatch.setattr(gfid, "_one_call", google)
+    args = [*_AUTO, "--dep", _DEP.isoformat(), *extra]
+    result = CliRunner().invoke(cli.app, args, env={"COLUMNS": "200", "NO_COLOR": "1"})
+    assert result.exit_code == 0, result.output
+    return _flat(result.stderr), handed
+
+
+@pytest.mark.parametrize("missing", [True, False], ids=["pair-missing", "every-pair-read"])
+def test_a_filtered_board_handed_to_matrix_speaks_of_the_pages_read(
+    monkeypatch: pytest.MonkeyPatch, missing: bool
+) -> None:
+    google = _Google([("JFK", "LAX")])
+    if missing:
+        google.refuse = _EWR_MISSING
+    said, handed = _handed_over(monkeypatch, google, "--cash-only", "--max-price", "60")
+    assert len(handed) == 1
+    where = " on the pages read" if missing else ""
+    assert (
+        "Using Matrix: no Google Flights itinerary matched a price cap of USD 60"
+        f"{where} (1 rows filtered out)." in said
+    )
+
+
+def test_an_award_search_handed_to_matrix_speaks_of_the_pages_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def configured(_sel: cli.ProviderSelection) -> bool:
+        return True
+
+    monkeypatch.setattr(cli, "_should_run_awards", configured)
+    google = _Google(
+        [("JFK", "LAX")],
+        refuse=_EWR_MISSING,
+        marked=lambda _page: [_marked(_row(960, _DEP, "JFK", "LAX", 50.0))],
+    )
+    said, handed = _handed_over(monkeypatch, google, "--max-price", "60")
+    assert len(handed) == 1
+    assert (
+        "Using Matrix: no one-ticket Google Flights itinerary matched a price cap of USD 60 "
+        "on the pages read (" in said
+    )
+
+
+def test_a_party_with_an_infant_handed_to_matrix_speaks_of_the_pages_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    google = _Google([], refuse=_EWR_MISSING)
+    said, handed = _handed_over(monkeypatch, google, "--cash-only", "--pax", "1A1IL")
+    assert len(handed) == 1
+    assert (
+        "Using Matrix: Google Flights served no rows on the pages read for a party with an infant."
+        in said
+    )
