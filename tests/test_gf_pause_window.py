@@ -35,22 +35,27 @@ _SCHEDULE = list(gfid._SERVER_ERROR_PAUSES_S)
 
 
 class _ThreadTime:
-    """`time` with one virtual clock per thread."""
+    """`time` with one virtual clock per thread. A thread's starts at the time of
+    the thread this was made on, which waits for the threads it starts."""
 
     def __init__(self) -> None:
+        self.home = threading.get_ident()
         self.lock = threading.Lock()
         self.now: dict[int, float] = {}
         self.sleeps: dict[int, list[float]] = {}
 
     def monotonic(self) -> float:
         with self.lock:
-            return self.now.get(threading.get_ident(), 0.0)
+            return self._at(threading.get_ident())
+
+    def _at(self, thread: int) -> float:
+        return self.now.get(thread, self.now.get(self.home, 0.0))
 
     def sleep(self, seconds: float) -> None:
         me = threading.get_ident()
         with self.lock:
             self.sleeps.setdefault(me, []).append(seconds)
-            self.now[me] = self.now.get(me, 0.0) + seconds
+            self.now[me] = self._at(me) + seconds
 
     def __getattr__(self, name: str) -> Any:
         return getattr(time, name)
