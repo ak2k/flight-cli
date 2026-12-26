@@ -6604,14 +6604,18 @@ def _note_row_cap(
 
 
 def _combines_pairs(legs: tuple[Leg, ...]) -> bool:
-    """Whether one page for `legs` answers several airport pairs on any leg,
-    counting the airports the page is asked for: MLH is asked for as BSL."""
+    """Whether one page for `legs` answers several airport pairs on any leg."""
+    return any(
+        len(_google_airports(codes)) > 1 for lg in legs for codes in (lg.origins, lg.destinations)
+    )
+
+
+def _google_airports(codes: Iterable[str]) -> tuple[str, ...]:
+    """The airports a Google page is asked for by `codes`, each once and by the
+    name its rows carry: MLH is asked for as BSL."""
     from .fli_bridge import fli_airport  # noqa: PLC0415 — fli
 
-    def several(codes: tuple[str, ...]) -> bool:
-        return len({fli_airport(a).name for a in expand_airports(codes)}) > 1
-
-    return any(several(lg.origins) or several(lg.destinations) for lg in legs)
+    return tuple(dict.fromkeys(fli_airport(a).name for a in expand_airports(codes)))
 
 
 def _note_combined_pairs(
@@ -7330,11 +7334,13 @@ def _gflight_search(
 
     `cancelled` ends the pair pages, those in flight included, with
     `_SearchCancelledError`."""
-    pairs = (
-        gf_leg_pairs(legs[0].origins, legs[0].destinations)
-        if len(legs) == 1 and _combines_pairs(legs)
-        else ()
+    # One airport under two codes is one, in the pairs, the pages and their rows.
+    origins, destinations = (
+        (_google_airports(legs[0].origins), _google_airports(legs[0].destinations))
+        if len(legs) == 1
+        else ((), ())
     )
+    pairs = gf_leg_pairs(origins, destinations)
     if not pairs:
         return _gflight_results(
             legs, opts, top_n, gf_mode, gf_headed, separate_tickets=separate_tickets
@@ -7342,9 +7348,10 @@ def _gflight_search(
     from ._gflight_ids import Board, lowest_caps  # noqa: PLC0415 — fli, ~95 ms
 
     bags = opts.bags is not None
-    whole = _PageAsk(_gf_pages(legs), gf_mode=gf_mode, bags=bags)
+    leg = legs[0].model_copy(update={"origins": origins, "destinations": destinations})
+    whole = _PageAsk(_gf_pages((leg,)), gf_mode=gf_mode, bags=bags)
     split = _PageAsk(
-        [(legs[0].model_copy(update={"origins": o, "destinations": d}),) for o, d in pairs],
+        [(leg.model_copy(update={"origins": o, "destinations": d}),) for o, d in pairs],
         gf_mode=gf_mode,
         bags=bags,
     )
