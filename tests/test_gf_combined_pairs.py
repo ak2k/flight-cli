@@ -109,6 +109,29 @@ def test_each_board_a_search_shows_names_its_own_combined_page(
     assert (env["complete"], _said(env)) == (not combined, boards if combined else [])
 
 
+@pytest.mark.parametrize("ret", [False, True], ids=["one-way", "round-trip"])
+@pytest.mark.parametrize(
+    ("origin", "destination", "combined"),
+    [
+        ("JFK", "BSL,MLH", False),
+        ("JFK", "MLH,BSL", False),
+        ("BSL,MLH", "JFK", False),
+        ("JFK", "BSL,ZRH", True),
+        ("JFK", "BSL,MLH,ZRH", True),
+        ("JFK", "OKA,NAH", True),
+    ],
+)
+def test_two_codes_google_reads_as_one_airport_are_one_pair(
+    origin: str, destination: str, combined: bool, ret: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """EuroAirport is BSL and MLH, and the page is asked for BSL either way. OKA
+    and NAH share a name in fli's table and are two airports."""
+    google = _Google([("JFK", "BSL"), ("BSL", "JFK"), ("JFK", "OKA")])
+    argv = ("-n", "1", *_ENVELOPE)
+    env = _envelope_of(_search(monkeypatch, google, origin, destination, *argv, ret=ret))
+    assert (env["complete"], _said(env)) == (not combined, ["Google Flights"] if combined else [])
+
+
 def test_a_board_merged_from_combined_pages_is_not_complete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
