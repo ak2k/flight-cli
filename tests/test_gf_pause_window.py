@@ -14,9 +14,10 @@ Google's error lasts `_CLEAR` virtual seconds from each page's first read.
 from __future__ import annotations
 
 import contextvars
+import json
 import threading
 import time
-from typing import Any
+from typing import Any, override
 
 import pytest
 from typer.testing import CliRunner
@@ -197,8 +198,8 @@ def test_each_cabin_reads_its_board_through_an_error_its_pauses_outlast(
     """`search NYC LON --dep D --backend gflight --fast [--cabin
     economy,business]`, every cabin's page erring for `_CLEAR` virtual seconds.
     Green at the base for one cabin; red there for two, whose second cabin was
-    refused with a server error after pauses of `[0.0, 0.0]`. One cabin also
-    reads its 18 pair pages, on threads whose own clocks start at the error."""
+    refused with a server error after pauses of `[0.0, 0.0]`. One cabin's 18 pair
+    pages are asked after its combined page, when the error is over."""
     gf_session(_error_page())
     clock = _ThreadTime()
     session = _LockstepSession(clock, 2 if cabins else 1, _answered("ds1_nyc_lon_token"))
@@ -211,7 +212,37 @@ def test_each_cabin_reads_its_board_through_an_error_its_pauses_outlast(
     assert "server error" not in stderr, stderr
     pauses = list(clock.sleeps.values())
     assert pauses == [_SCHEDULE] * len(pauses), clock.sleeps
-    assert len(pauses) == 2 if cabins else len(pauses) > 1, clock.sleeps
+    assert len(pauses) == (2 if cabins else 1), clock.sleeps
+
+
+def test_a_pair_page_erring_after_the_window_closed_is_named_and_not_waited_for(
+    gf_session: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The combined page's error spends the search's 8 s, so a pair page that
+    then errs for `_CLEAR` seconds of its own is read again without a pause."""
+    gf_session(_error_page())
+    clock = _ThreadTime()
+
+    class _EachThreadErrs(_LockstepSession):
+        @override
+        def get(self, _url: str, **_kw: object) -> _FakeResponse:
+            combined = threading.get_ident() == clock.home
+            ok = clock.monotonic() >= (_CLEAR if combined else sum(_SCHEDULE) + _CLEAR)
+            return _FakeResponse(text=self.board if ok else self.error)
+
+    session = _EachThreadErrs(clock, 1, _answered("ds1_nyc_lon_token"))
+    monkeypatch.setattr(gfid, "get_client", lambda: _LockstepClient(session))
+    monkeypatch.setattr(gfid, "time", clock)
+    result = CliRunner().invoke(cli.app, _search("--fast", "--format", "envelope"))
+    assert result.exit_code == 0, result.output
+    assert clock.sleeps.pop(clock.home) == _SCHEDULE
+    assert not any(s for sleeps in clock.sleeps.values() for s in sleeps), clock.sleeps
+    env = json.loads(result.stdout)
+    assert env["complete"] is False
+    assert env["results"][0]["rows"]
+    missing = [n for n in env["notes"] if "18 of 18 airport-pair pages missing" in n]
+    assert len(missing) == 1
+    assert "Google Flights answered with a server error" in missing[0]
 
 
 def test_a_pause_asked_after_the_window_closed_is_zero_not_negative(
