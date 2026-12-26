@@ -7337,7 +7337,7 @@ def _restated_insight(insight: PriceInsight | None, rows: Iterable[Any]) -> Pric
         for r in rows
         if r.flight.price is not None and r.flight.currency == insight.currency
     )
-    return replace(insight, cheapest=min(insight.cheapest, *fares))
+    return replace(insight, cheapest=min([insight.cheapest, *fares]))
 
 
 def _add_stop_drops(total: StopDrops, page: StopDrops | None) -> None:

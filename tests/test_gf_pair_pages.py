@@ -293,6 +293,18 @@ def test_what_describes_the_search_comes_from_the_combined_page(
     assert board.unread == len(_PAIRS)
 
 
+def test_an_insight_no_row_is_priced_in_the_currency_of_is_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    google = _Google(_PAIRS)
+    insight = gfid.PriceInsight(200.0, 150.0, 400.0, "EUR")
+
+    def call(filters: Any, **kw: Any) -> gfid.Board[gfid.GFlightWithId]:
+        return gfid.Board(google(filters, **kw), insight=insight)
+
+    assert _board(monkeypatch, call).insight == insight
+
+
 def test_a_missing_pair_page_keeps_the_combined_pages_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     google = _Google(_PAIRS, refuse={_pair("EWR", "LCY"): GfUpstreamStatusError(503)}.get)
 
