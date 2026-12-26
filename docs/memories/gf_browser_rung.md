@@ -92,6 +92,9 @@ own fetches (measured 2026-12-25, Google Chrome 159 on Linux against a loopback
 server that asks for every hint). The `--user-agent` launch switch is no
 substitute: it leaves the architecture, bitness, form factors and full versions
 empty. An override holds for its own page, so a second page needs its own.
+A Chrome that will not show that page (a policy can block it) is refused before
+any search page is asked for, as `_HINTS_REMEDY` rather than `_LAUNCH_REMEDY`:
+Chrome runs, and `--gf-headed` needs no hints page.
 
 Google sometimes serves a page with no `ds:1` on it, under either token: 5 of 20
 reads under plain `Chrome` on 2026-12-25, and 2 of 7 rung-1 reads of q01 and 1

@@ -138,6 +138,12 @@ _LAUNCH_REMEDY = (
     f"`{_BROWSER_BIN_ENV}` at an existing binary. {BROWSER_DEFAULT_REMEDY}"
 )
 
+# Chrome runs, so installing it changes nothing; a headed window reads no hints page.
+_HINTS_REMEDY = (
+    "`flight search`, `calendar` and `explore` take `--gf-headed`, which opens a window "
+    f"that needs no such page. {BROWSER_DEFAULT_REMEDY}"
+)
+
 
 def _profile_dir() -> pathlib.Path:
     """Rung 2's Chrome profile, under the CLI cache dir.
@@ -727,7 +733,8 @@ class GfBrowserSession:
             _send_the_plain_chrome_token(self._context, self._page)
         # Any launch failure — missing Chrome, locked profile, driver crash — is one
         # typed refusal to the caller, who cannot act on the distinctions patchright
-        # draws. Only the wording differs, by whether `start()` returned.
+        # draws. Only the wording differs, by whether `start()` returned and whether
+        # the Chrome that then ran would tell its client hints.
         except Exception as e:
             # Read before anything below can change it. A stop that already ran,
             # or whose latch is already set, is what made this step fail, so the
@@ -749,6 +756,8 @@ class GfBrowserSession:
             self.close()
             if interrupted:
                 raise KeyboardInterrupt from e
+            if isinstance(e, GfBrowserUnavailableError):
+                raise  # `_client_hints` already named what failed
             raise _launch_failure(profile, _detail(e)) from e
         # The launch block's broad `except Exception` above calls `close()`; an
         # interrupt skips it, so this is where the launch records that patchright
@@ -868,10 +877,17 @@ def _client_hints(context: Any) -> dict[str, Any]:
     entry. Not closed in a `finally`: after an interrupt unwinds a call, another
     one spins (`GfBrowserSession.close`), and a failed launch closes the context."""
     page = context.new_page()
-    page.goto(_HINTS_PAGE_URL, wait_until=_WAIT_UNTIL, timeout=_NAV_TIMEOUT_MS)
-    hints: dict[str, Any] = dict(page.evaluate(_READ_HINTS_JS))
+    try:
+        page.goto(_HINTS_PAGE_URL, wait_until=_WAIT_UNTIL, timeout=_NAV_TIMEOUT_MS)
+        hints: dict[str, Any] = dict(page.evaluate(_READ_HINTS_JS))
+        hints["fullVersion"] = hints.pop("uaFullVersion")
+    except Exception as e:
+        raise GfBrowserUnavailableError(
+            f"Chrome started but could not read its own client hints from {_HINTS_PAGE_URL}, "
+            f"which a headless Google Flights page has to send: {_detail(e)}",
+            remedy=_HINTS_REMEDY,
+        ) from e
     page.close()
-    hints["fullVersion"] = hints.pop("uaFullVersion")
     return hints
 
 
