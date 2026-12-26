@@ -27,6 +27,7 @@ from test_gf_chunked_search import (
     _DEP,
     _EAST,
     Page,
+    _codes,
     _flat,
     _Google,
     _no_backoff,  # noqa: F401  # pyright: ignore[reportUnusedImport] - autouse fixture
@@ -36,6 +37,8 @@ from test_gf_chunked_search import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from flight_cli._gf_common import GfTransportMode
 
 _NYC, _LON = METRO_MEMBERS["NYC"], METRO_MEMBERS["LON"]
@@ -57,6 +60,30 @@ _WHOLE: Page = (_NYC, _LON)
 
 def _pair(o: str, d: str) -> Page:
     return ((o,), (d,))
+
+
+def _asked(filters: Any) -> Page:
+    leg = filters.flight_segments[0]
+    return (_codes(leg.departure_airport), _codes(leg.arrival_airport))
+
+
+def _all_workers_first(google: _Google) -> Callable[..., gfid.Board[gfid.GFlightWithId]]:
+    """`google`, holding the first pair pages until every worker is in a read."""
+    lock = threading.Lock()
+    full = threading.Event()
+    now = 0
+
+    def call(filters: Any, **kw: Any) -> gfid.Board[gfid.GFlightWithId]:
+        nonlocal now
+        if _asked(filters) != _WHOLE:
+            with lock:
+                now += 1
+                if now == GF_PAIR_WORKERS:
+                    full.set()
+            assert full.wait(5), "the workers never read side by side"
+        return google(filters, **kw)
+
+    return call
 
 
 def _board(
@@ -192,7 +219,7 @@ def test_a_throttle_costs_the_pair_pages_one_shared_ladder(monkeypatch: pytest.M
         _PAIRS, refuse=lambda page: None if page == _WHOLE else GfThrottledError("rate-limited")
     )
     buf = capture_err(monkeypatch)
-    board = _board(monkeypatch, google)
+    board = _board(monkeypatch, _all_workers_first(google))
     assert len(board) == len(_PAIRS)
     assert board.partial
     assert isinstance(board.stopped, GfThrottledError)
@@ -237,6 +264,76 @@ def test_one_of_two_combined_pages_refused_is_named_and_the_pairs_are_read(
     assert isinstance(board, gfid.Board)
     assert board.partial
     assert "Google Flights page 1 of 2" in _flat(buf.getvalue())
+
+
+def test_a_throttle_on_a_later_combined_page_asks_no_pair_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pairs = [(o, "LAX") for o in _EAST]
+    first, second = ((half, ("LAX",)) for half in (_EAST[:6], _EAST[6:]))
+    google = _Google(
+        pairs, refuse=lambda page: GfThrottledError("rate-limited") if page == second else None
+    )
+    buf = capture_err(monkeypatch)
+    monkeypatch.setattr(gfid, "_one_call", google)
+    board = cli._gflight_search(
+        (Leg(origins=_EAST, destinations=("LAX",), date=_DEP),), SearchOptions(), 10
+    )
+    assert google.pages() == [first, second]
+    assert isinstance(board, gfid.Board)
+    assert len(board) == 6
+    assert board.partial
+    assert "12 of 12 airport-pair pages missing" in _flat(buf.getvalue())
+
+
+def test_equal_fares_are_listed_in_pair_order_whichever_page_answers_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def added(page: Page) -> list[gfid.GFlightWithId]:
+        if page == _WHOLE:
+            return []
+        o, d = page[0][0], page[1][0]
+        return [_row(500 + _PAIRS.index((o, d)), _DEP, o, d, 100.0)]
+
+    google = _Google(_PAIRS, fare=lambda _i: 100.0, added=added)
+    lock = threading.Lock()
+    others_asked = threading.Event()
+    others = 0
+
+    def call(filters: Any, **kw: Any) -> gfid.Board[gfid.GFlightWithId]:
+        nonlocal others
+        if _asked(filters) == _pair(*_PAIRS[0]):
+            assert others_asked.wait(5)
+        elif _asked(filters) != _WHOLE:
+            with lock:
+                others += 1
+                if others == len(_PAIRS) - 1:
+                    others_asked.set()
+        return google(filters, **kw)
+
+    numbers = [int(r.flight.legs[0].flight_number) for r in _board(monkeypatch, call)]
+    assert numbers == [*range(len(_PAIRS)), *range(500, 500 + len(_PAIRS))]
+
+
+@pytest.mark.parametrize(
+    ("whole", "pair"),
+    [((300.0, "USD"), (250.0, "EUR")), ((250.0, "EUR"), (300.0, "USD"))],
+    ids=["combined-page", "pair-page"],
+)
+def test_the_fare_in_the_requested_currency_is_kept(
+    monkeypatch: pytest.MonkeyPatch, whole: tuple[float, str], pair: tuple[float, str]
+) -> None:
+    def added(page: Page) -> list[gfid.GFlightWithId]:
+        if page not in (_WHOLE, _pair("JFK", "LHR")):
+            return []
+        price, currency = whole if page == _WHOLE else pair
+        row = _row(999, _DEP, "JFK", "LHR", price)
+        flight = row.flight.model_copy(update={"price": price, "currency": currency})
+        return [replace(row, flight=flight)]
+
+    board = _board(monkeypatch, _Google(_PAIRS, added=added))
+    kept = [r.flight for r in board if r.flight.legs[0].flight_number == "999"]
+    assert [(f.price, f.currency) for f in kept] == [(300.0, "USD")]
 
 
 @pytest.mark.parametrize("mode", ["auto", "browser"])
@@ -309,7 +406,8 @@ def test_a_missing_pair_page_keeps_the_combined_pages_cap(monkeypatch: pytest.Mo
     google = _Google(_PAIRS, refuse={_pair("EWR", "LCY"): GfUpstreamStatusError(503)}.get)
 
     def call(filters: Any, **kw: Any) -> gfid.Board[gfid.GFlightWithId]:
-        return gfid.Board(google(filters, **kw), capped_at={"USD": 210.0})
+        cap = {"USD": 210.0} if _asked(filters) == _WHOLE else {}
+        return gfid.Board(google(filters, **kw), capped_at=cap)
 
     assert _board(monkeypatch, call).capped_at == {"USD": 210.0}
 
