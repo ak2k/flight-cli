@@ -1051,6 +1051,25 @@ def test_a_headless_page_sends_the_plain_chrome_token(
     assert _page_of(pw).uas_at_goto == [_HEADED_UA, _HEADED_UA]
 
 
+def test_an_override_on_another_page_leaves_the_search_page_its_own_token(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """Chrome scopes the override to one page. A fake that let it reach the
+    search page from another would keep the tests above green over a session
+    that overrides the wrong one."""
+    override = gfb._send_the_plain_chrome_token
+
+    def _on_another_page(context: Any, _page: Any) -> None:
+        override(context, context.new_page())
+
+    monkeypatch.setattr(gfb, "_send_the_plain_chrome_token", _on_another_page)
+    pw = _install(monkeypatch, tmp_path)
+    pw.chromium._context.user_agent = _HEADLESS_UA
+    with gfb.GfBrowserSession(headed=False) as session:
+        session.get_html(_PAGE_URL)
+    assert _page_of(pw).uas_at_goto == [_HEADLESS_UA]
+
+
 @pytest.mark.parametrize(
     ("headed", "ua"), [(False, _HEADLESS_UA), (True, _HEADED_UA)], ids=["headless", "headed"]
 )
