@@ -780,3 +780,21 @@ def test_a_worker_that_cannot_start_loses_no_page_already_read(
     )
     assert (line in env["notes"]) is not bool(started)
     assert len(google.calls) == 1 + 2 * started
+
+
+def test_a_later_combined_page_that_breaks_loses_no_page_already_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    second: Page = (_EAST[6:], ("LAX",))
+    google = _Google(
+        [(o, "LAX") for o in _EAST],
+        refuse=lambda page: ValueError("[bad] row") if page == second else None,
+    )
+    result = _search(monkeypatch, google, ",".join(_EAST), "LAX", *_ENVELOPE)
+    assert result.exit_code == 0, result.output
+    env = _envelope_of(result)
+    assert len([r for c in env["results"] for r in c["rows"]]) == len(_EAST)
+    assert env["complete"] is False
+    named = [n for n in env["notes"] if n.startswith("Google Flights page 2 of 2")]
+    assert len(named) == 1
+    assert named[0].endswith(" is missing: the query failed: [bad] row.")
