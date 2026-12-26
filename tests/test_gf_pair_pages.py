@@ -549,6 +549,8 @@ def test_a_missing_pair_page_keeps_the_combined_pages_cap(monkeypatch: pytest.Mo
 def test_a_ctrl_c_does_not_wait_for_the_pages_in_flight() -> None:
     held = threading.Event()
     asked: list[int] = []
+    # A run started in the background inherits SIGINT ignored.
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
 
     def work(i: int) -> None:
         asked.append(i)
@@ -561,6 +563,7 @@ def test_a_ctrl_c_does_not_wait_for_the_pages_in_flight() -> None:
             cli._on_threads(work, 5, workers=1)
         assert time.monotonic() - began < 10
     finally:
+        signal.signal(signal.SIGINT, before)
         held.set()
     assert asked == [0]
 
