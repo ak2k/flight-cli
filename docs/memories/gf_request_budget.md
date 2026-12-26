@@ -17,7 +17,7 @@ Every one of these is a multi-megabyte page GET, so the count is the cost:
 | one-way | 1 |
 | round trip | 1 + min(top_n, rows on the board, `_PINNED_FANOUT_CAP` = 10) |
 | a one-way leg over 11 airports | one per page, at most `MAX_GF_PAGES` = 8 |
-| a one-way leg of 2 to `MAX_GF_PAIR_PAGES` = 18 airport pairs | its combined page or pages, one per pair, and the Cheapest tab of each combined page while the total stays at 20 or less (`MAX_GF_SEARCH_PAGES`): 20 for NYC-LON with its tab |
+| a one-way leg of 2 to `MAX_GF_PAIR_PAGES` = 18 airport pairs | its combined page or pages, then one per pair: 19 for NYC-LON. Each combined page's Cheapest tab, counted below, is left out where the search would load more than `MAX_GF_SEARCH_PAGES` = 20 |
 | those pair pages under a persistent throttle | one ladder for the 8 workers: at most 5 + 7 = 12 failed GETs when the wall is up from the first pair page, then no further page. A wall that rises after some pair pages answered costs more, since one still in flight that answers refills the ladder: 15 to 26 failed GETs at worst over 20 simulated runs for each start from the 2nd to the 15th page, at most 5 a page. `auto` then loads the pages left in Chrome one at a time, and stops at the first load that is throttled too. A throttle on the combined page costs its own 5, and no pair page is asked |
 | those pair pages under a transport outage | at most 3 + 7 = 10 failed GETs, then no further page |
 | those pair pages on a wall that keeps lifting and closing | 5 a page: 90 for 18 pairs |

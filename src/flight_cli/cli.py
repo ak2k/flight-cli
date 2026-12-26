@@ -8622,13 +8622,13 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
             _note_google_unread(opts.cabin, results)
             if infant_board:
                 err.print(
-                    f"[dim]Using Matrix: Google Flights served no rows{where} for a party "
-                    "with an infant.[/]"
+                    f"[dim]Using Matrix: Google Flights served no rows{_safe_text(where)} for "
+                    "a party with an infant.[/]"
                 )
             else:
                 err.print(
                     "[dim]Using Matrix: no Google Flights itinerary matched "
-                    f"{_safe_text(_row_checks(legs, opts))}{where} "
+                    f"{_safe_text(_row_checks(legs, opts))}{_safe_text(where)} "
                     f"({dropped:d} rows filtered out).[/]"
                 )
             return True
@@ -8638,8 +8638,9 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
             _note_google_unread(opts.cabin, results)
             err.print(
                 "[dim]Using Matrix: no one-ticket Google Flights itinerary matched "
-                f"{_safe_text(_row_checks(legs, opts))}{where} ({dropped:d} rows filtered out). "
-                f"Awards are matched to one-ticket rows; {len(results):d} "
+                f"{_safe_text(_row_checks(legs, opts))}{_safe_text(where)} "
+                f"({dropped:d} rows filtered out). Awards are matched to one-ticket rows; "
+                f"{len(results):d} "
                 + (
                     "itinerary on separate tickets did match, and --cash-only lists it."
                     if len(results) == 1
@@ -8651,8 +8652,9 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
     if infant_board:
         _envelope.narrow(of="gflight")
         err.print(
-            f"[yellow]Google Flights served no rows{where} for a party with an infant, as it has "
-            f"on routes with flights. For Matrix's answer, {_safe_text(matrix_remedy)}.[/]"
+            f"[yellow]Google Flights served no rows{_safe_text(where)} for a party with an "
+            "infant, as it has on routes with flights. For Matrix's answer, "
+            f"{_safe_text(matrix_remedy)}.[/]"
         )
     _pin_cap_note(legs=legs, top_n=top_n)
     _note_other_currencies(results, opts.currency or "USD")

@@ -2263,13 +2263,14 @@ class Board[T](list[T]):
     be missing. It says nothing of a cheaper one. `combined` is set by the caller
     that knows the search's airports: a page on the board answered several airport
     pairs, which can leave out fares a page for one of them lists, and not every
-    pair's own page was read beside it. `pages_missing` is set where a page the
-    search needed went unread, so an empty board speaks only of the pages read.
+    pair's own page was read beside it.
     Empty when no page stopped there. A round trip carries the lowest of its
     outbound page's and its return pages' in each currency, and a board
     showing the Cheapest tab's separate tickets the lower of its own and the
     tab's in each currency (`lowest_caps`). `separate_capped_at` is the tab's
-    alone, on a one-way board that shows its rows. `stopped` is the throttle,
+    alone, on a one-way board that shows its rows. `pages_missing` is set on a
+    one-way read pair by pair where a page went unread, a Cheapest tab included:
+    empty, it says no more than the pages read do. `stopped` is the throttle,
     transport failure or dead browser that ended a round trip's pin loop after
     some pin was served: the rows are kept, and a caller that asks more pages
     reads it to end the search. `skipped` is how many of the `pinned` return
