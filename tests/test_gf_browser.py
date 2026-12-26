@@ -291,8 +291,10 @@ class _FakePage:
             or not self.url.startswith(("https://", "chrome://"))
         ):
             raise RuntimeError("Cannot read properties of undefined")
-        hints = dict(self.context.client_hints)
-        hints["uaFullVersion"] = hints.pop("fullVersion")
+        hints = {
+            "uaFullVersion" if name == "fullVersion" else name: value
+            for name, value in self.context.client_hints.items()
+        }
         return {
             name: value
             for name, value in hints.items()
@@ -1172,6 +1174,29 @@ def test_a_chrome_that_hides_its_client_hints_is_not_called_missing(
     assert e.value.remedy.endswith(BROWSER_DEFAULT_REMEDY)
     assert _page_of(pw).gotos == []
     assert (pw.chromium._context.closed, pw.stopped) == (True, True)
+
+
+@pytest.mark.parametrize("answer", ["left-out", "null"])
+@pytest.mark.parametrize("hint", _CLIENT_HINTS)
+def test_no_search_page_is_asked_for_without_every_client_hint(
+    hint: str, answer: str, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """An undefined hint reaches Python as `None`."""
+    pw = _install(monkeypatch, tmp_path)
+    context = pw.chromium._context
+    context.user_agent = _HEADLESS_UA
+    partial = {name: value for name, value in _CLIENT_HINTS.items() if name != hint}
+    context.client_hints = partial if answer == "left-out" else {**partial, hint: None}
+    refusal = None
+    try:
+        gfb.GfBrowserSession(headed=False).get_html(_PAGE_URL)
+    except GfBrowserUnavailableError as e:
+        refusal = e
+    assert _page_of(pw).gotos == []
+    assert refusal is not None
+    assert ("uaFullVersion" if hint == "fullVersion" else hint) in refusal.reason
+    assert refusal.remedy == gfb._HINTS_REMEDY
+    assert (context.closed, pw.stopped) == (True, True)
 
 
 def test_explore_offers_the_window_when_chrome_hides_its_client_hints(
