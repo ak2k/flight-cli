@@ -262,16 +262,16 @@ def test_the_price_graph_does_not_refuse_on_a_page_without_results() -> None:
 
 
 def test_a_page_without_results_is_read_once_on_either_rung(
-    gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+    gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     page = _page(json.dumps(_STUB))
     fake = gf_session(page)
     with pytest.raises(GfResultsWithheldError):
         gfid._one_call_laddered(_one_way_filters(), gfid.HTTP_TRANSPORT)
-    chrome = _chrome(monkeypatch, page)
+    chrome = _chrome(monkeypatch, tmp_path, page)
     with pytest.raises(GfResultsWithheldError):
         gfid._one_call_laddered(_one_way_filters(), gfid.GfTransport(mode="browser"))
-    assert (len(fake.gets), chrome.navigations) == (1, 1)
+    assert (len(fake.gets), len(chrome.gotos)) == (1, 1)
 
 
 def test_doctor_reads_a_page_without_results_as_rejected() -> None:
