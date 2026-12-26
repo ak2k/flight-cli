@@ -750,3 +750,33 @@ def test_two_failed_combined_pages_are_each_named(monkeypatch: pytest.MonkeyPatc
         assert f"Google Flights page {page}" in said, said
         assert f"→LAX) is missing: Google Flights returned HTTP {status}." in said, said
     assert "airport-pair" not in said
+
+
+@pytest.mark.parametrize("started", [0, 1])
+def test_a_worker_that_cannot_start_loses_no_page_already_read(
+    monkeypatch: pytest.MonkeyPatch, started: int
+) -> None:
+    """One worker reads every pair; with none, each pair is named as not read."""
+    start = threading.Thread.start
+    left = started
+
+    def limited(thread: threading.Thread) -> None:
+        nonlocal left
+        if not left:
+            raise RuntimeError("can't start new thread")
+        left -= 1
+        start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", limited)
+    google = _Google([("JFK", "LAX"), ("EWR", "LAX")])
+    result = _search(monkeypatch, google, "JFK,EWR", "LAX", *_ENVELOPE)
+    assert result.exit_code == 0, result.output
+    env = _envelope_of(result)
+    assert sorted(r["price"] for c in env["results"] for r in c["rows"]) == [100, 101]
+    assert env["complete"] is bool(started)
+    line = (
+        "Google Flights: 2 of 2 airport-pair pages missing (JFK→LAX, EWR→LAX): "
+        "the query failed: can't start new thread."
+    )
+    assert (line in env["notes"]) is not bool(started)
+    assert len(google.calls) == 1 + 2 * started
