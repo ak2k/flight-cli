@@ -828,3 +828,21 @@ def test_a_search_with_no_room_for_a_tab_says_an_empty_answer_is_of_the_pages_re
     result = _search(monkeypatch, _Google([]), ",".join(_MANY), "LAX", *_FAST)
     assert result.exit_code == 0, result.output
     assert _flat(result.stdout) == "Google Flights: no results on the pages read."
+
+
+def test_a_throttled_tab_and_the_pairs_after_it_spend_one_ladder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tab is throttled four times, then fails for a reason that ends no search."""
+    tab = iter([GfThrottledError("rate-limited")] * 4 + [GfUpstreamStatusError(503)])
+    google = _Google(
+        [("JFK", "LAX"), ("EWR", "LAX")],
+        refuse=lambda page: GfThrottledError("rate-limited") if len(page[0]) == 1 else None,
+        refuse_cheapest=lambda _page: next(tab),
+    )
+    how = (*_ENVELOPE, "--gf-transport", "http")
+    env = _envelope_of(_search(monkeypatch, google, "JFK,EWR", "LAX", *how))
+    assert len(google.cheapest) == 5
+    pair_reads = len(google.calls) - 1
+    assert 1 <= pair_reads <= 2, "at most one read for each worker in flight"
+    assert env["complete"] is False
