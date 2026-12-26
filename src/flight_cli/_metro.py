@@ -65,6 +65,10 @@ MAX_GF_PAGES: Final = 8
 # lists. New York to London, three airports by six, is exactly 18.
 MAX_GF_PAIR_PAGES: Final = 18
 
+# The most Google pages one search of pairs loads, a page Google refuses and is
+# asked again counted once. The Cheapest tabs of its combined pages give way.
+MAX_GF_SEARCH_PAGES: Final = 20
+
 # How many pair pages are read at once.
 GF_PAIR_WORKERS: Final = 8
 

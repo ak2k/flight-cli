@@ -93,6 +93,7 @@ from ._gf_errors import (
     GfBackendError,
     GfBrowserUnavailableError,
     GfConsentError,
+    GfPageBudgetError,
     GfPageShapeError,
     GfPinIgnoredError,
     GfResultsWithheldError,
@@ -105,6 +106,7 @@ from ._gf_errors import (
 from ._metro import (
     GF_PAIR_WORKERS,
     MAX_GF_LEG_AIRPORTS,
+    MAX_GF_SEARCH_PAGES,
     expand_airports,
     gf_leg_pages,
     gf_leg_pairs,
@@ -7334,6 +7336,21 @@ def _report_pairs(asked: _PageAsk) -> None:
         )
 
 
+def _tabs_unread(
+    combined: dict[int, Board[Any]], *, fit: int, pages: int
+) -> dict[int, GfBackendError]:
+    """Why each combined page's Cheapest tab went unread: Google refused it, or it
+    is past the first `fit` of the `pages`, the most the search may load."""
+    tabs = {i: b.separate_failed for i, b in combined.items() if b.separate_failed is not None}
+    if left_out := [i for i in combined if i >= fit]:
+        unasked = GfPageBudgetError(
+            f"one search loads at most {MAX_GF_SEARCH_PAGES:d} Google pages, which left no room "
+            f"for those of {len(left_out):d} of the {pages:d} combined pages"
+        )
+        tabs.update(dict.fromkeys(left_out, unasked))
+    return tabs
+
+
 def _without_top_marks(r: Any) -> Any:
     """One-way row `r` with no top-flight mark on any of its listings."""
     others = tuple(replace(o, top_flight=False) for o in r.others)
@@ -7363,7 +7380,8 @@ def _gflight_search(
 
     What describes the search as asked comes from the combined page alone: the
     price insight, history and facets, the top-flight marks and the Cheapest
-    tab. A row on both kinds of page is counted on both, so `dropped`, `unread`
+    tab, which goes unread, and is named, where the search would load more than
+    `MAX_GF_SEARCH_PAGES`. A row on both kinds of page is counted on both, so `dropped`, `unread`
     and `stop_drops` are the larger of the two totals, not their sum.
 
     `cancelled` ends the pair pages, those in flight included, with
@@ -7389,6 +7407,7 @@ def _gflight_search(
         gf_mode=gf_mode,
         bags=bags,
     )
+    tabs_that_fit = MAX_GF_SEARCH_PAGES - len(whole.pages) - len(pairs)
     combined: dict[int, Board[Any]] = {}
     paired: list[Board[Any]] = []
     with _browser_scope(gf_mode):
@@ -7402,7 +7421,7 @@ def _gflight_search(
                     top_n,
                     gf_mode,
                     gf_headed,
-                    separate_tickets=separate_tickets,
+                    separate_tickets=separate_tickets if i < tabs_that_fit else "off",
                 ),
             )
             if board is not None:
@@ -7420,7 +7439,11 @@ def _gflight_search(
         else:
             split.unasked.update(range(len(pairs)))
     boards = list(combined.values())
-    tabs = {i: b.separate_failed for i, b in combined.items() if b.separate_failed is not None}
+    tabs = _tabs_unread(
+        combined,
+        fit=tabs_that_fit if separate_tickets != "off" else len(whole.pages),
+        pages=len(whole.pages),
+    )
     separate_failed = whole.tab_refusal(tabs)
     whole.report()
     _report_pairs(split)
@@ -8223,6 +8246,8 @@ def _gf_refusal(  # noqa: PLR0911, PLR0912 — one return per refusal type; see 
                 f"[yellow]Google Flights answered with a server error (status {code}).[/] "
                 f"Retry later, or {remedy}.",
             )
+        case GfPageBudgetError():
+            return _GfRefusal(_safe_text(e), f"[yellow]{_safe_text(e)}.[/] {remedy_opening}.")
         case GfResultsWithheldError():
             return _GfRefusal(
                 "Google Flights served the page without results",
