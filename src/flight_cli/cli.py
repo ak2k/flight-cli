@@ -7596,6 +7596,8 @@ def _record_google_cabin(
         return
     if served and getattr(served, "partial", False):
         _envelope.narrow(of="gflight")
+    if not results and (where := _on_pages_read(served)):
+        _envelope.explain("results", f"no itinerary{where}")
     _note_google_unread(cabin, served)
     printed: list[Any] = json.loads(json.dumps(_gflight_json_document(results, bags), default=str))
     rows: list[_envelope.ResultRow] = []
@@ -9238,8 +9240,8 @@ def _answer_cross_check_document(
         # Google has served an infant no rows on a route with flights, so its
         # empty board is not the route's answer.
         infant = (
-            "Google Flights served no rows for a party with an infant, as it has on routes "
-            "with flights"
+            f"Google Flights served no rows{_on_pages_read(state['gf'])} for a party with an "
+            "infant, as it has on routes with flights"
         )
         _envelope.narrow()
         _envelope.explain(
