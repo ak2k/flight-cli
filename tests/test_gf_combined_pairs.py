@@ -147,14 +147,14 @@ def test_an_open_jaws_tickets_from_a_combined_page_are_not_complete(
     from test_open_jaw_search import _search as open_jaw
 
     _matrix(monkeypatch)
-    monkeypatch.setattr(gfid, "_one_call", _Google([*_PAIRS, ("LAX", "BOS")]))
+    monkeypatch.setattr(gfid, "_one_call", _Google([*_PAIRS, ("LGA", "LAX"), ("LAX", "BOS")]))
     out, back = _days()
-    slices = (f"JFK,EWR-LAX:{out}", f"LAX-BOS:{back}")
+    slices = (f"NYC-LAX:{out}", f"LAX-BOS:{back}")
     env = _envelope_of(
         open_jaw("--cash-only", "--split", "--format", "envelope", slices=slices)
     )
     assert (env["backend"], env["complete"]) == ("matrix", False), env["notes"]
-    assert _said(env) == ["Google Flights JFK,EWR→LAX one-way"]
+    assert _said(env) == ["Google Flights NYC→LAX one-way"]
 
 
 def test_a_cross_check_calls_no_carrier_absent_from_a_combined_page(
