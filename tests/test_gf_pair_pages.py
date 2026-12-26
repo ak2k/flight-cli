@@ -15,6 +15,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from curl_cffi.requests.exceptions import TooManyRedirects
 from typer.testing import CliRunner
 
 from conftest import _page, capture_err
@@ -970,3 +971,65 @@ def test_a_filtered_insight_stays_out_where_no_fare_is_in_its_currency(
         assert isinstance(board, gfid.Board)
         found.append(board.insight)
     assert found == [gfid.PriceInsight(90.0, 150.0, 400.0, "USD"), None]
+
+
+_HALVES: tuple[Page, Page] = ((_EAST[:6], ("LAX",)), (_EAST[6:], ("LAX",)))
+_ODD = "the query failed: too many redirects"
+
+
+@pytest.mark.parametrize(
+    ("met", "why", "ends"),
+    [
+        (
+            (GfUpstreamStatusError(503), TooManyRedirects("too many redirects")),
+            ("Google Flights returned HTTP 503", _ODD),
+            "status 503",
+        ),
+        (
+            (TooManyRedirects("too many redirects"), GfUpstreamStatusError(503)),
+            (_ODD, "Google Flights returned HTTP 503"),
+            "Google Flights query failed: too many redirects",
+        ),
+    ],
+    ids=["second", "first"],
+)
+def test_two_combined_pages_are_each_named_where_one_breaks_untyped(
+    monkeypatch: pytest.MonkeyPatch,
+    met: tuple[Exception, Exception],
+    why: tuple[str, str],
+    ends: str,
+) -> None:
+    google = _Google([], refuse=lambda page: met[_HALVES.index(page)])
+    result = _search(monkeypatch, google, ",".join(_EAST), "LAX", *_FAST)
+    assert result.exit_code == 1
+    assert google.pages() == list(_HALVES)
+    said = _flat(result.stderr)
+    for page, reason in zip(("1 of 2 (JFK,", "2 of 2 (BWI,"), why, strict=True):
+        assert f"Google Flights page {page}" in said, said
+        assert f"→LAX) is missing: {reason}." in said, said
+    assert ends in said.rpartition("is missing:")[2], said
+
+
+def test_a_first_combined_page_that_breaks_ends_no_later_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    google = _Google(
+        [(o, "LAX") for o in _EAST],
+        refuse=lambda page: TooManyRedirects("too many redirects") if page == _HALVES[0] else None,
+    )
+    result = _search(monkeypatch, google, ",".join(_EAST), "LAX", *_ENVELOPE)
+    assert result.exit_code == 0, result.output
+    env = _envelope_of(result)
+    assert len(google.calls) == 2 + 12
+    assert len([r for c in env["results"] for r in c["rows"]]) == 12
+    assert env["complete"] is False
+    assert any(n.startswith("Google Flights page 1 of 2") and _ODD in n for n in env["notes"])
+
+
+def test_a_single_combined_page_that_breaks_is_said_as_one_page_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    google = _Google(_PAIRS, refuse=lambda _page: TooManyRedirects("too many redirects"))
+    result = _search(monkeypatch, google, "NYC", "LON", *_FAST)
+    assert (result.exit_code, len(google.calls)) == (1, 1)
+    assert _flat(result.stderr) == "Google Flights query failed: too many redirects"
