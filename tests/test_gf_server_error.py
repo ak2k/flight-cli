@@ -41,11 +41,13 @@ from test_gf_rung_parity import (
     _answered,
     _chrome,
     _html,
+    _read_by_chrome,
     _search,
     _shape,
 )
 
 if TYPE_CHECKING:
+    import pathlib
     from collections.abc import Callable
 
     from click.testing import Result
@@ -260,16 +262,16 @@ def test_the_price_graph_does_not_refuse_on_a_page_without_results() -> None:
 
 
 def test_a_page_without_results_is_read_once_on_either_rung(
-    gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+    gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
     page = _page(json.dumps(_STUB))
     fake = gf_session(page)
     with pytest.raises(GfResultsWithheldError):
         gfid._one_call_laddered(_one_way_filters(), gfid.HTTP_TRANSPORT)
-    chrome = _chrome(monkeypatch, page)
+    chrome = _chrome(monkeypatch, tmp_path, page)
     with pytest.raises(GfResultsWithheldError):
         gfid._one_call_laddered(_one_way_filters(), gfid.GfTransport(mode="browser"))
-    assert (len(fake.gets), chrome.navigations) == (1, 1)
+    assert (len(fake.gets), len(chrome.gotos)) == (1, 1)
 
 
 def test_doctor_reads_a_page_without_results_as_rejected() -> None:
@@ -468,23 +470,23 @@ def test_auto_does_not_open_chrome_on_a_server_error(
 
 
 def test_chrome_navigates_a_server_error_once_more_without_a_pause(
-    monkeypatch: pytest.MonkeyPatch, clock: _Clock
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, clock: _Clock
 ) -> None:
     """A guard, green at the base, which navigated again as for a page with no
     board: a navigation costs seconds, so rung 2 keeps its two."""
-    chrome = _chrome(monkeypatch, _error_page(), _html("ds1_nyc_lon_chrome"))
-    board = gfid._one_call_laddered(_one_way_filters(), gfid.GfTransport(mode="browser"))
-    assert (_shape(board), chrome.navigations, clock.sleeps) == ((300, 488.0), 2, [])
+    chrome = _chrome(monkeypatch, tmp_path, _error_page(), _html("ds1_nyc_lon_curated"))
+    board = _read_by_chrome()
+    assert (_shape(board), len(chrome.gotos), clock.sleeps) == ((72, 679.0), 2, [])
 
 
 def test_chrome_refuses_a_server_error_twice_as_that_error(
-    monkeypatch: pytest.MonkeyPatch, clock: _Clock
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, clock: _Clock
 ) -> None:
     """Red at the base, which refused it as `_BoardlessPageError`."""
-    chrome = _chrome(monkeypatch, _error_page())
+    chrome = _chrome(monkeypatch, tmp_path, _error_page())
     with pytest.raises(GfSearchServerError):
-        gfid._one_call_laddered(_one_way_filters(), gfid.GfTransport(mode="browser"))
-    assert (chrome.navigations, clock.sleeps) == (2, [])
+        _read_by_chrome()
+    assert (len(chrome.gotos), clock.sleeps) == (2, [])
 
 
 @pytest.mark.parametrize(

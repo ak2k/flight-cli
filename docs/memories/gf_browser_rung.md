@@ -63,19 +63,38 @@ rung 1, requests alternating 4 s apart: 0 of 4 reads under
 own UA got the same 2-entry page. Headless Chrome under the plain token was not
 measured there.
 
-A multi-airport search reads a full board under plain `Chrome`: 214 rows on
-NYC-LON and 300, the cap, on MIA,FLL-NYC, both 2026-12-25, when the token did
-not change the fares a served board listed. It had on 2026-10-05: on NYC-LON
-2026-11-04, same URL, `Chrome` read 72 rows from USD679 and `HeadlessChrome` 300
-from USD488, while a single airport pair (BOS-LHR, EWR-LGW, JFK-LAX) read one
-board under either. `tests/test_gf_rung_parity.py` replays the nine pages behind
-the 2026-10-05 figures.
+A multi-airport board can be missing fares, even below the 300-row cap. Under
+plain `Chrome` one NYC-LON page read 214 rows on 2026-12-25, while the same
+search read one airport pair at a time gave 925 fares. MIA,FLL-NYC read 300
+rows, the cap, the same day. So a board with a page that answered several
+airport pairs is `Board.combined`, set by `cli._gflight_results` from the legs.
+Each path that shows it prints `Google Flights lists several airport pairs on
+one page, which can leave out some of their fares; ...` and narrows the envelope
+(`cli._note_combined_pairs`), so `complete` is false whether or not a filter left
+rows, and the cross-check calls no carrier absent from it. A board handed to
+Matrix prints no such line. A board built from a page per pair leaves the mark
+false.
 
-The override carries no `userAgentMetadata`, and Chrome then sends no
-`Sec-CH-UA*` header and leaves `navigator.userAgentData.brands` empty (measured
-2026-12-25, headless Chromium 158 against a loopback server). Chrome's own
-headless `Sec-CH-UA` does not say `HeadlessChrome`. A headed window gets no
-override, so it keeps the headers.
+On 2026-12-25 the token did not change the fares a served board listed. It had
+on 2026-10-05: on NYC-LON 2026-11-04, same URL, `Chrome` read 72 rows from
+USD679 and `HeadlessChrome` 300 from USD488, so the plain board lacked the
+cheapest fare. A single airport pair (BOS-LHR, EWR-LGW, JFK-LAX) read one board
+under either. `tests/test_gf_rung_parity.py` replays the nine pages behind the
+2026-10-05 figures.
+
+The override carries `userAgentMetadata`: the browser's own client hints, read
+once a launch from `navigator.userAgentData` on `chrome://version`, a secure
+context that sends no request (`_client_hints`). Without it Chrome sends no
+`Sec-CH-UA*` header and leaves `navigator.userAgentData.brands` empty. With it, a
+headless page's UA, `Sec-CH-UA*` headers and `userAgentData` equal a headed
+window's of the same Chrome, on a first and a second navigation and on a page's
+own fetches (measured 2026-12-25, Google Chrome 159 on Linux against a loopback
+server that asks for every hint). The `--user-agent` launch switch is no
+substitute: it leaves the architecture, bitness, form factors and full versions
+empty. An override holds for its own page, so a second page needs its own.
+A Chrome that will not show that page (a policy can block it), or that leaves out
+any hint, is refused before any search page is asked for, as `_HINTS_REMEDY`
+rather than `_LAUNCH_REMEDY`: Chrome runs, and `--gf-headed` needs no hints page.
 
 Google sometimes serves a page with no `ds:1` on it, under either token: 5 of 20
 reads under plain `Chrome` on 2026-12-25, and 2 of 7 rung-1 reads of q01 and 1

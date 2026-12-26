@@ -126,7 +126,9 @@ board that every page's filter emptied is still handed to Matrix under `auto`.
 The board is `partial` when a page is missing or the trip is round, and the
 cross-check (`--enrich`) then names no carrier absent from Google: a missing
 page's flights are not on the board, and a return into another page's airports
-was never asked. `unread`, the rows a page served that the parser could not
+was never asked. A page that answered several airport pairs marks it `combined`
+as well, which narrows the answer and names no carrier absent either
+([gf_browser_rung.md](gf_browser_rung.md)). `unread`, the rows a page served that the parser could not
 read, is summed as `dropped` is, an outbound page that holds no pin included.
 So are the rows of a page missing because none of them parsed: Google served
 them. Where a board is partial and counts unread rows, a Matrix-only row says

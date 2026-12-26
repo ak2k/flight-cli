@@ -4165,6 +4165,7 @@ def _one_way_boards(
                 if not single:
                     _note_stop_drops(board, one_way=which)
                     _note_row_cap(board, requested, one_way=which)
+                    _note_combined_pairs(board, one_way=which, of=None if narrow else "gflight")
                     if infant and not (board or getattr(board, "dropped", 0)):
                         _envelope.narrow(of=None if narrow else "gflight")
                         return _NoInfantRows(
@@ -4185,6 +4186,7 @@ def _one_way_boards(
     for which, board in read:
         _note_stop_drops(board, one_way=which)
         _note_row_cap(board, requested, one_way=which)
+        _note_combined_pairs(board, one_way=which, of=None if narrow else "gflight")
     return boards
 
 
@@ -6488,9 +6490,11 @@ def _gflight_results(
     from ._gflight_ids import Board, search_with_ids  # noqa: PLC0415 — fli, ~95 ms
 
     if first is None and not prefer and len(pages := _gf_pages(legs)) > 1:
-        return _gflight_pages(
+        merged = _gflight_pages(
             pages, opts, top_n, gf_mode, gf_headed, separate_tickets=separate_tickets
         )
+        merged.combined = any(map(_combines_pairs, pages))
+        return merged
     # Only a multi-cabin round trip, or a round trip asked as several pages,
     # sets `first` or `prefer`, only a search whose renderer marks a
     # separate-ticket row `separate_tickets`, and only a `+CABIN` search `fits`,
@@ -6521,6 +6525,7 @@ def _gflight_results(
     results = cast("list[Any]", Board[Any]() if served is None else served)  # None: nothing served
     if isinstance(results, Board):
         results.stop_drops = query.stop_drops
+        results.combined = _combines_pairs(legs)
     # Untrimmed on purpose: a round trip's combinations are built pin-major, so
     # the first `top_n` of them are one outbound's returns and nothing else.
     # Every caller trims what it renders, in the order that surface ranks by.
@@ -6579,7 +6584,8 @@ def _note_row_cap(
 
     A plain line, not a narrowing, so the envelope carries it as a note and
     `complete` keeps its meaning. It says only what the cap cut: a page for
-    several airports can also leave out a fare below it (`_gflight_search`)."""
+    several airport pairs can also leave out a fare below the cap, which
+    `_note_combined_pairs` says."""
     from ._gflight_ids import (  # noqa: PLC0415 — fli, ~95 ms
         _ROW_CAP,  # pyright: ignore[reportPrivateUsage] — the cap `capped_at` was read against
         lowest_caps,
@@ -6593,6 +6599,40 @@ def _note_row_cap(
     google = _google_board_label(cabin, one_way)
     note = (
         f"{google} stops at {_ROW_CAP:d} rows for this search: fares above {bounds} may be missing."
+    )
+    err.print(f"[dim]{_safe_text(note)}[/]")
+
+
+def _combines_pairs(legs: tuple[Leg, ...]) -> bool:
+    """Whether one page for `legs` answers several airport pairs on any leg,
+    counting the airports the page is asked for: MLH is asked for as BSL."""
+    from .fli_bridge import fli_airport  # noqa: PLC0415 — fli
+
+    def several(codes: tuple[str, ...]) -> bool:
+        return len({fli_airport(a).name for a in expand_airports(codes)}) > 1
+
+    return any(several(lg.origins) or several(lg.destinations) for lg in legs)
+
+
+def _note_combined_pairs(
+    results: list[Any],
+    cabin: Cabin | None = None,
+    *,
+    one_way: str | None = None,
+    of: _envelope.Backend | None = "gflight",
+) -> None:
+    """One stderr line, and a narrowing, when a page on the board answered several
+    airport pairs (`Board.combined`): it can leave out fares at any price, so
+    neither the rows shown nor a filter that left none is the whole answer.
+    Called beside `_note_row_cap`, whose `cabin` and `one_way` it takes. `of` is
+    the backend whose answer is narrower (`_envelope.narrow`)."""
+    if not getattr(results, "combined", False):
+        return
+    _envelope.narrow(of=of)
+    google = _google_board_label(cabin, one_way)
+    note = (
+        f"{google} lists several airport pairs on one page, which can leave out some of "
+        "their fares; a search of one pair at a time can list more."
     )
     err.print(f"[dim]{_safe_text(note)}[/]")
 
@@ -8527,6 +8567,7 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
     _note_other_currencies(results, opts.currency or "USD")
     _note_stop_drops(results)
     _note_row_cap(results, opts.currency or "USD")
+    _note_combined_pairs(results)
 
     if not results and (sellers or verify):
         # Why the board is empty is the search's answer; the flag's own exit
@@ -9093,15 +9134,18 @@ def _cross_check_answers(
     answer where its half failed or never ran, and a board the row filter cut
     cannot show a flight absent from what Google served. A board asked as
     several pages is `partial` where a page is missing or the trip is round
-    (`_gflight_pages`). The board's `unread`, the rows Google served that the
-    parser could not read, is read as `dropped` is."""
+    (`_gflight_pages`), and a `combined` one can lack fares its page left out.
+    The board's `unread`, the rows Google served that the parser could not read,
+    is read as `dropped` is."""
     stops = opts.max_extra_stops
     return Answers(
         matrix=matrix_res,
         uncapped=uncapped,
         google=board if "gf" in state and "gf_err" not in state else None,
         google_filtered=bool(getattr(state.get("gf"), "dropped", 0)),
-        google_partial=bool(getattr(state.get("gf"), "partial", False)),
+        google_partial=any(
+            getattr(state.get("gf"), short, False) for short in ("partial", "combined")
+        ),
         stop_limit=stops is not None and stops >= 0,
         round_trip=len(legs) >= _ROUND_TRIP_LEGS,
         currency=currency,
@@ -9623,6 +9667,7 @@ def _run_enriched_path(  # noqa: PLR0912, PLR0915 — one weave's outcome arms, 
         # `search` half is Google's board, emptied or not.
         if gf or json_out:
             _note_row_cap(gf, requested)
+            _note_combined_pairs(gf)
         _note_separate_tickets(
             gf,
             gf_mode=gf_mode,
@@ -11038,6 +11083,7 @@ def _run_gflight_path_multi(  # noqa: PLR0912 — one arm per surface the boards
             _note_other_currencies(fli_by_cabin[cab], opts.currency or "USD")
             _note_stop_drops(fli_by_cabin[cab], cab)
             _note_row_cap(fli_by_cabin[cab], opts.currency or "USD", cab)
+            _note_combined_pairs(fli_by_cabin[cab], cab)
     page_cap = _page_cap_text(opts)
     for cab in cabins:
         if cab in emptied:
