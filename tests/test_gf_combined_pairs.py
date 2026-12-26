@@ -119,7 +119,7 @@ def test_a_board_merged_from_combined_pages_is_not_complete(
 
 
 def test_the_line_is_on_stderr_beside_every_other_format(monkeypatch: pytest.MonkeyPatch) -> None:
-    result = _search(monkeypatch, _Google(_PAIRS), "JFK,EWR", "LAX", "--backend", "gflight")
+    result = _search(monkeypatch, _Google(_PAIRS), "JFK,EWR", "LAX", *_ENVELOPE[:3])
     assert result.exit_code == 0, result.output
     assert _flat(result.stderr).count(_LINE) == 1, result.stderr
     assert _LINE not in _flat(result.stdout)
@@ -150,9 +150,7 @@ def test_an_open_jaws_tickets_from_a_combined_page_are_not_complete(
     monkeypatch.setattr(gfid, "_one_call", _Google([*_PAIRS, ("LGA", "LAX"), ("LAX", "BOS")]))
     out, back = _days()
     slices = (f"NYC-LAX:{out}", f"LAX-BOS:{back}")
-    env = _envelope_of(
-        open_jaw("--cash-only", "--split", "--format", "envelope", slices=slices)
-    )
+    env = _envelope_of(open_jaw("--cash-only", "--split", "--format", "envelope", slices=slices))
     assert (env["backend"], env["complete"]) == ("matrix", False), env["notes"]
     assert _said(env) == ["Google Flights NYC→LAX one-way"]
 
