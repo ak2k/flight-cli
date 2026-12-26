@@ -41,6 +41,7 @@ from flight_cli import _gf_browser as gfb
 from flight_cli import _gf_common as gfc
 from flight_cli import _gflight_ids as gfid
 from flight_cli._gf_errors import (
+    BROWSER_DEFAULT_REMEDY,
     GfBackendError,
     GfBrowserUnavailableError,
     GfPageShapeError,
@@ -306,6 +307,8 @@ class _FakePage:
             raise RuntimeError("Target page, context or browser has been closed")
         if url.startswith("chrome://"):
             # Chrome's own page: no request leaves the browser.
+            if self.context is not None and self.context.own_page_error is not None:
+                raise self.context.own_page_error
             self.url = url
             return None
         self.gotos.append((url, wait_until, timeout))
@@ -395,6 +398,8 @@ class _FakeContext:
         self.user_agent = _HEADED_UA
         self.client_hints = _CLIENT_HINTS
         self.cdp_error: BaseException | None = None
+        # What a policy that blocks Chrome's own pages does to a load of one.
+        self.own_page_error: BaseException | None = None
         self.cdp_sent: list[tuple[str, dict[str, Any] | None]] = []
         # What the persistent profile already holds, and what the launch added.
         self.stored_cookies: list[dict[str, Any]] = []
@@ -1141,6 +1146,59 @@ def test_a_hint_the_session_does_not_ask_for_is_not_sent(
     ):
         session.get_html(_PAGE_URL)
     assert _page_of(pw).hints_at_goto != [_CLIENT_HINTS]
+
+
+def _block_the_hints_page(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> Any:
+    pw = _install(monkeypatch, tmp_path)
+    pw.chromium._context.user_agent = _HEADLESS_UA
+    pw.chromium._context.own_page_error = RuntimeError(
+        "Page.goto: net::ERR_BLOCKED_BY_ADMINISTRATOR at chrome://version/\nCall log:"
+    )
+    return pw
+
+
+def test_a_chrome_that_hides_its_client_hints_is_not_called_missing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """Chrome is installed and running, so installing it changes nothing. No
+    search page is asked for without the hints."""
+    pw = _block_the_hints_page(monkeypatch, tmp_path)
+    with pytest.raises(GfBrowserUnavailableError) as e:
+        gfb.GfBrowserSession(headed=False).get_html(_PAGE_URL)
+    assert "failed to launch" not in e.value.reason
+    assert "ERR_BLOCKED_BY_ADMINISTRATOR" in e.value.reason
+    assert "Install Chrome" not in e.value.remedy
+    assert "`--gf-headed`" in e.value.remedy
+    assert e.value.remedy.endswith(BROWSER_DEFAULT_REMEDY)
+    assert _page_of(pw).gotos == []
+    assert (pw.chromium._context.closed, pw.stopped) == (True, True)
+
+
+def test_explore_offers_the_window_when_chrome_hides_its_client_hints(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """Explore has no transport but Chrome, so the window is its one way on."""
+    from typer.testing import CliRunner
+
+    from flight_cli import cli
+
+    _block_the_hints_page(monkeypatch, tmp_path)
+    result = CliRunner().invoke(cli.app, ["explore", "JFK"])
+    said = " ".join(result.stderr.split())
+    assert result.exit_code == 1, result.output
+    assert "Install Chrome" not in said
+    assert "`--gf-headed`" in said
+
+
+def test_a_window_reads_no_client_hints(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """The remedy above works: a window needs no override, so no hints page."""
+    pw = _block_the_hints_page(monkeypatch, tmp_path)
+    pw.chromium._context.user_agent = _HEADED_UA
+    with gfb.GfBrowserSession(headed=True) as session:
+        session.get_html(_PAGE_URL)
+    assert _page_of(pw).hints_at_goto == [_CLIENT_HINTS]
 
 
 @pytest.mark.parametrize(
