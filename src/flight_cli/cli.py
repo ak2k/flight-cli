@@ -7489,11 +7489,11 @@ def _gflight_search(
     merged.stop_drops = max(totals.stop_drops, pair_totals.stop_drops, key=lambda d: d.rows)
     if len(whole.pages) == 1:
         for b in boards:
-            merged.insight = _restated_insight(b.insight, rows)
+            merged.insight = _restated_insight(b, rows)
             merged.history, merged.facets = b.history, b.facets
     else:
         restated = (
-            _restated_insight(b.insight, _rows_between(rows, whole.pages[i][0]))
+            _restated_insight(b, _rows_between(rows, whole.pages[i][0]))
             for i, b in combined.items()
         )
         merged.page_insights = tuple(ins for ins in restated if ins is not None)
@@ -7512,17 +7512,22 @@ def _rows_between(rows: Iterable[Any], leg: Leg) -> list[Any]:
     ]
 
 
-def _restated_insight(insight: PriceInsight | None, rows: Iterable[Any]) -> PriceInsight | None:
-    """`insight` with its cheapest lowered to the cheapest of one-way `rows` in
-    its currency, since a pair page can undercut the page it was read from."""
+def _restated_insight(board: Board[Any], rows: Iterable[Any]) -> PriceInsight | None:
+    """`board`'s insight with its cheapest lowered to the cheapest of one-way `rows`
+    in its currency, since a pair page can undercut the page it was read from.
+    Where a filter left `board` no fare, the cheapest of `rows` alone against the
+    range Google gave, or None without one."""
+    insight = board.insight or board.served_insight
     if insight is None:
         return None
-    fares = (
+    fares = [
         r.flight.price
         for r in rows
         if r.flight.price is not None and r.flight.currency == insight.currency
-    )
-    return replace(insight, cheapest=min([insight.cheapest, *fares]))
+    ]
+    if board.insight is not None:
+        fares.append(insight.cheapest)
+    return replace(insight, cheapest=min(fares)) if fares else None
 
 
 def _add_stop_drops(total: StopDrops, page: StopDrops | None) -> None:

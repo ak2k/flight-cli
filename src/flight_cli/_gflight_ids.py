@@ -2300,7 +2300,9 @@ class Board[T](list[T]):
     outbound page's and its return pages' in each currency, and a board
     showing the Cheapest tab's separate tickets the lower of its own and the
     tab's in each currency (`lowest_caps`). `separate_capped_at` is the tab's
-    alone, on a one-way board that shows its rows. `pages_missing` is set on a
+    alone, on a one-way board that shows its rows. `served_insight` is a one-way
+    page's insight as Google gave it, for a caller that adds rows to a board whose
+    filter left none to restate `insight` from. `pages_missing` is set on a
     one-way read pair by pair where a page went unread, a Cheapest tab included:
     empty, it says no more than the pages read do. `stopped` is the throttle,
     transport failure or dead browser that ended a round trip's pin loop after
@@ -2336,6 +2338,7 @@ class Board[T](list[T]):
         self.capped_at: dict[str, float] = dict(capped_at or {})
         self.separate_capped_at: dict[str, float] = {}
         self.stop_drops: StopDrops | None = None
+        self.served_insight: PriceInsight | None = None
         self.combined = False
         self.pages_missing = False
         self.separate_hidden = separate_hidden
@@ -3214,6 +3217,7 @@ def search_with_ids(  # noqa: PLR0915 — one arm per way a pin ends, each accou
             unread=first.unread,
             capped_at=first.capped_at,
         )
+        answer.served_insight = first.insight
         return answer if separate is None else separate(answer)
 
     combos: list[GFlightWithId | tuple[GFlightWithId, ...]] = []
@@ -3384,7 +3388,7 @@ def _with_separate_tickets(
         unread: int = 0,
         capped_at: Mapping[str, float] = answer.capped_at,
     ) -> Board[GFlightWithId | tuple[GFlightWithId, ...]]:
-        return Board(
+        noted = Board(
             rows,
             insight=insight,
             history=answer.history,
@@ -3398,6 +3402,8 @@ def _with_separate_tickets(
             stopped=answer.stopped,
             skipped=answer.skipped,
         )
+        noted.served_insight = answer.served_insight
+        return noted
 
     if stopped is not None:
         return with_notes(answer, failed=stopped)
