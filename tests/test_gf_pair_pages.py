@@ -18,6 +18,7 @@ import pytest
 from typer.testing import CliRunner
 
 from conftest import _page, capture_err
+from flight_cli import _gf_booking
 from flight_cli import _gf_browser as gfb
 from flight_cli import _gflight_ids as gfid
 from flight_cli import cli
@@ -878,3 +879,72 @@ def test_a_refused_tab_counts_against_the_page_bound(monkeypatch: pytest.MonkeyP
     said = " ".join(env["notes"])
     assert f"{_TABS_UNREAD} Google Flights returned HTTP 503." in said
     assert "no room for those of 1 of the 2 combined pages" in said
+
+
+def _booked(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The booking pages opened, each answering with one seller."""
+    opened: list[str] = []
+
+    def booking(url: str, **_kw: object) -> _gf_booking.BookingOptions:
+        opened.append(url)
+        return _gf_booking.BookingOptions("USD", (_gf_booking.Seller("Delta", 90.0, None, True),))
+
+    monkeypatch.setattr(_gf_booking, "booking_options", booking)
+    return opened
+
+
+@pytest.mark.parametrize("count", range(2, MAX_GF_PAIR_PAGES + 1))
+def test_a_search_with_sellers_loads_at_most_twenty_pages(
+    monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    opened = _booked(monkeypatch)
+    origins = _MANY[:count]
+    google = _Google([(o, "LAX") for o in origins])
+    result = _search(monkeypatch, google, ",".join(origins), "LAX", *_JSON, "--sellers")
+    assert result.exit_code == 0, result.output
+    assert len(opened) == 1
+    assert len(json.loads(result.stdout)["booking_options"]) == 1
+    assert len(google.calls) + len(google.cheapest) + len(opened) <= 20
+    whole = 1 if count < 11 else 2
+    omitted = max(0, 2 * whole + count + 1 - 20)
+    tabs = max(0, whole - omitted)
+    assert (len(google.calls), len(google.cheapest)) == (min(whole + count, 19), tabs)
+    said = _flat(result.stderr)
+    assert (_TABS_UNREAD in said) is (tabs < whole)
+    limit = "one search loads at most 20 Google pages, the seller lookup included"
+    unread = f"1 of 18 airport-pair pages missing ({origins[-1]}→LAX): {limit}."
+    assert (unread in said) is (count == 18)
+
+
+@pytest.mark.parametrize("path", [_FAST, ()], ids=["fast", "default"])
+def test_new_york_to_london_with_sellers_leaves_its_tab_out(
+    monkeypatch: pytest.MonkeyPatch, path: tuple[str, ...]
+) -> None:
+    _matrix_answers(monkeypatch, _answer())
+    opened = _booked(monkeypatch)
+    google = _Google(_PAIRS)
+    result = _search(monkeypatch, google, "NYC", "LON", *path, "--sellers")
+    assert result.exit_code == 0, result.output
+    assert (len(google.calls), len(google.cheapest), len(opened)) == (1 + 18, 0, 1)
+    said = _flat(result.stderr)
+    assert "airport-pair pages missing" not in said
+    assert (
+        f"{_TABS_UNREAD} one search loads at most 20 Google pages, the seller lookup included, "
+        "which left no room for them." in said
+    )
+
+
+def test_a_pair_left_out_for_the_seller_lookup_keeps_its_reason_beside_a_throttle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _booked(monkeypatch)
+    google = _Google(
+        [(o, "LAX") for o in _MANY],
+        refuse=lambda page: GfThrottledError("rate-limited") if len(page[0]) == 1 else None,
+    )
+    how = (*_JSON, "--sellers", "--gf-transport", "http")
+    result = _search(monkeypatch, google, ",".join(_MANY), "LAX", *how)
+    assert result.exit_code == 0, result.output
+    left = _MANY[-1]
+    assert _pair(left, "LAX") not in google.pages()
+    assert f"1 of 18 airport-pair pages missing ({left}→LAX): one search" in _flat(result.stderr)
