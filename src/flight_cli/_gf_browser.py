@@ -836,16 +836,43 @@ def _send_the_plain_chrome_token(context: Any, page: Any) -> None:
 
     Google answers the `HeadlessChrome` token with a page that holds no flights
     (`_gflight_ids._SEARCH_PAGE_UA`). Set once on the session's one page, so
-    every navigation on it carries the plain token. A UA that already says
-    `Chrome` is left alone, because an override also stops Chrome sending its
-    `Sec-CH-UA` headers."""
+    every navigation on it carries the plain token. The override names the
+    browser's own client hints, because one that names none stops Chrome sending
+    its `Sec-CH-UA` headers and empties `navigator.userAgentData`."""
     cdp = context.new_cdp_session(page)
     ua = str(cdp.send("Browser.getVersion")["userAgent"])
     if "HeadlessChrome/" in ua:
         cdp.send(
             "Emulation.setUserAgentOverride",
-            {"userAgent": ua.replace("HeadlessChrome/", "Chrome/")},
+            {
+                "userAgent": ua.replace("HeadlessChrome/", "Chrome/"),
+                "userAgentMetadata": _client_hints(context),
+            },
         )
+
+
+# `navigator.userAgentData` exists only in a secure context, which a blank page is
+# not. This page is one, and loading it sends no request.
+_HINTS_PAGE_URL = "chrome://version"
+_READ_HINTS_JS = """() => navigator.userAgentData.getHighEntropyValues([
+    "architecture", "bitness", "formFactors", "fullVersionList", "model",
+    "platformVersion", "uaFullVersion", "wow64",
+])"""
+
+
+def _client_hints(context: Any) -> dict[str, Any]:
+    """This browser's own client hints, as `userAgentMetadata` takes them. A
+    headless Chrome's are a headed window's.
+
+    Read on a page of its own, so the session's page keeps no extra history
+    entry. Not closed in a `finally`: after an interrupt unwinds a call, another
+    one spins (`GfBrowserSession.close`), and a failed launch closes the context."""
+    page = context.new_page()
+    page.goto(_HINTS_PAGE_URL, wait_until=_WAIT_UNTIL, timeout=_NAV_TIMEOUT_MS)
+    hints: dict[str, Any] = dict(page.evaluate(_READ_HINTS_JS))
+    page.close()
+    hints["fullVersion"] = hints.pop("uaFullVersion")
+    return hints
 
 
 def _launch_target() -> dict[str, str]:

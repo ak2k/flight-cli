@@ -76,11 +76,16 @@ cheapest fare. A single airport pair (BOS-LHR, EWR-LGW, JFK-LAX) read one board
 under either. `tests/test_gf_rung_parity.py` replays the nine pages behind the
 2026-10-05 figures.
 
-The override carries no `userAgentMetadata`, and Chrome then sends no
-`Sec-CH-UA*` header and leaves `navigator.userAgentData.brands` empty (measured
-2026-12-25, headless Chromium 158 against a loopback server). Chrome's own
-headless `Sec-CH-UA` does not say `HeadlessChrome`. A headed window gets no
-override, so it keeps the headers.
+The override carries `userAgentMetadata`: the browser's own client hints, read
+once a launch from `navigator.userAgentData` on `chrome://version`, a secure
+context that sends no request (`_client_hints`). Without it Chrome sends no
+`Sec-CH-UA*` header and leaves `navigator.userAgentData.brands` empty. With it, a
+headless page's UA, `Sec-CH-UA*` headers and `userAgentData` equal a headed
+window's of the same Chrome, on a first and a second navigation and on a page's
+own fetches (measured 2026-12-25, Google Chrome 159 on Linux against a loopback
+server that asks for every hint). The `--user-agent` launch switch is no
+substitute: it leaves the architecture, bitness, form factors and full versions
+empty. An override holds for its own page, so a second page needs its own.
 
 Google sometimes serves a page with no `ds:1` on it, under either token: 5 of 20
 reads under plain `Chrome` on 2026-12-25, and 2 of 7 rung-1 reads of q01 and 1
