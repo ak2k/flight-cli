@@ -68,17 +68,26 @@ both are read and merged as above, one row per itinerary at its lowest price.
 The lowest fare was the same both ways on each. The Cheapest tab added nothing
 there, so only the combined page reads it.
 
+- One such search loads at most `MAX_GF_SEARCH_PAGES` = 20 pages, a page asked
+  again counted once. Every pair and combined page is asked, and the combined
+  pages' Cheapest tabs take what is left: with 17 airports to one, two combined
+  pages and one tab; with 18, no tab. A tab left out is named on the
+  separate-ticket line and the answer is not complete.
+
 - The combined page, or pages past 11 airports, goes first. Where none answers,
   the search is refused, or goes to Matrix, as it does without pairs: a wall, a
   consent page or a changed layout would meet each pair page too, at up to 3
   GETs a page. Where one of two answers, the other is named and the pairs are
-  still asked. A stop leaves every pair unasked.
+  still asked; where neither does, both are named. A stop leaves every pair
+  unasked.
 - Pair pages are read 8 at a time (`GF_PAIR_WORKERS`) on rung 1, under one
   `shared_throttle_ladder` and the search's one pause window. Chrome reads them
   one at a time, because a session belongs to its thread and two cannot hold
   the profile; `auto` moves the pages a throttle left there. Measured on another
   machine outside the ladder: 19 pages in 2.2 s with 8 workers, no throttle in
-  92 reads. Several such searches back to back are not measured.
+  92 reads. Several such searches back to back are not measured. A process at
+  its thread limit reads the pairs on the workers it could start, and with none
+  names every pair as not read.
 - The workers are daemon threads the caller waits for on an event, so a Ctrl-C
   does not wait out a GET or a ladder's sleep. The default search asks Google on
   a worker thread no interrupt reaches: there the wait polls the task group's
@@ -90,10 +99,13 @@ there, so only the combined page reads it.
   <reason>.` A page served without results (`GfResultsWithheldError`) is one of
   these: it is not read again, and the other pairs are still asked. It never ends
   the search, even beside an empty combined page, whose answer then says `no
-  results on the pages read`. A pair page with no rows is an answer. With every
+  results on the pages read`, as do the envelope's `results` note and the line
+  that hands a filtered search to Matrix (`Board.pages_missing`). A pair page with no rows is an answer. With every
   pair page read, the board is not `combined`.
-- Two codes Google reads as one airport (BSL and MLH) are one pair: a leg of
-  those alone reads no pair page.
+- Two codes Google reads as one airport (BSL and MLH) are one: the pairs, the
+  pages and each page's rows go by the names Google is asked for
+  (`cli._google_airports`), and a leg of those alone reads no pair page. Matrix
+  is sent the codes as typed.
 - Insight, history, facets and top-flight marks come from the combined page,
   the one that asks the user's question; the insight's cheapest is lowered to a
   cheaper merged fare, each page's to one between its own airports past 11. `dropped`, `unread` and `stop_drops` are the larger of
