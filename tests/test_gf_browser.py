@@ -346,6 +346,19 @@ _CLIENT_HINTS: dict[str, Any] = {
     "wow64": False,
 }
 
+# The hints Chrome gives only to a caller that names them. `uaFullVersion` is the
+# override's `fullVersion`.
+_HIGH_ENTROPY = (
+    "architecture",
+    "bitness",
+    "formFactors",
+    "fullVersionList",
+    "model",
+    "platformVersion",
+    "uaFullVersion",
+    "wow64",
+)
+
 
 class _FakeCdp:
     """A CDP session on one page: `Browser.getVersion` answers the context's
@@ -1103,6 +1116,26 @@ def test_a_headless_page_sends_the_client_hints_a_headed_window_sends(
         session.get_html(_PAGE_URL)
         session.get_html(_PAGE_URL)
     assert _page_of(pw).hints_at_goto == [_CLIENT_HINTS, _CLIENT_HINTS]
+
+
+@pytest.mark.parametrize("hint", _HIGH_ENTROPY)
+def test_a_hint_the_session_does_not_ask_for_is_not_sent(
+    hint: str, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """Chrome answers with the high-entropy hints asked for and no other. A fake
+    that answered with all of them would keep the test above green over a
+    session that asks for too few."""
+    asked = gfb._READ_HINTS_JS
+    assert asked.count(f'"{hint}"') == 1
+    monkeypatch.setattr(gfb, "_READ_HINTS_JS", asked.replace(f'"{hint}",', ""))
+    pw = _install(monkeypatch, tmp_path)
+    pw.chromium._context.user_agent = _HEADLESS_UA
+    with (
+        gfb.GfBrowserSession(headed=False) as session,
+        contextlib.suppress(GfBrowserUnavailableError),
+    ):
+        session.get_html(_PAGE_URL)
+    assert _page_of(pw).hints_at_goto != [_CLIENT_HINTS]
 
 
 @pytest.mark.parametrize(
