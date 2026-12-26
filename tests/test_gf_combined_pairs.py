@@ -97,6 +97,19 @@ def test_a_search_over_pairs_not_read_alone_is_not_complete(
     assert alone == {"NYC": sorted(pairs), "EWR": [("EWR", "LGW")]}.get(origin, [])
 
 
+def test_a_fare_only_a_pair_page_lists_keeps_the_pages_price_range(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The filter leaves no row of the combined page, whose range Google gave."""
+    _replay(monkeypatch)
+    argv = ("--routing", "O:TP+", "-n", "300", *_ENVELOPE)
+    whole = gfid._one_call
+    env = _envelope_of(_search(monkeypatch, whole, "NYC", "LON", *argv))
+    assert min(r["price"] for c in env["results"] for r in c["rows"]) == 488
+    said = [(i["cheapest"], i["typical_low"], i["typical_high"]) for i in env["insight"]]
+    assert said == [(488, 385, 570)]
+
+
 _SURFACES: dict[str, tuple[bool, tuple[str, ...], list[str]]] = {
     "one-way": (False, (), []),
     "round-trip": (True, ("-n", "1"), ["Google Flights"]),

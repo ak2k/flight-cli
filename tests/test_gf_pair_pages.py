@@ -18,10 +18,9 @@ import pytest
 from typer.testing import CliRunner
 
 from conftest import _page, capture_err
-from flight_cli import _gf_booking
+from flight_cli import _gf_booking, cli
 from flight_cli import _gf_browser as gfb
 from flight_cli import _gflight_ids as gfid
-from flight_cli import cli
 from flight_cli._gf_common import PageFetch
 from flight_cli._gf_errors import (
     GfBackendError,
@@ -948,3 +947,26 @@ def test_a_pair_left_out_for_the_seller_lookup_keeps_its_reason_beside_a_throttl
     left = _MANY[-1]
     assert _pair(left, "LAX") not in google.pages()
     assert f"1 of 18 airport-pair pages missing ({left}→LAX): one search" in _flat(result.stderr)
+
+
+def test_a_filtered_insight_stays_out_where_no_fare_is_in_its_currency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cap leaves no row of the combined page and one of a pair page."""
+
+    def call(filters: Any, **_kw: Any) -> gfid.Board[gfid.GFlightWithId]:
+        whole = _asked(filters) == _WHOLE
+        rows = [_row(1, _DEP, "JFK", "LHR", 500.0)] if whole else []
+        if _asked(filters) == _pair("EWR", "LCY"):
+            rows = [_row(2, _DEP, "EWR", "LCY", 90.0)]
+        insight = gfid.PriceInsight(500.0, 150.0, 400.0, currency) if whole else None
+        return gfid.Board(rows, insight=insight)
+
+    monkeypatch.setattr(gfid, "_one_call", call)
+    leg = Leg(origins=_NYC, destinations=_LON, date=_DEP)
+    found: list[gfid.PriceInsight | None] = []
+    for currency in ("USD", "EUR"):
+        board = cli._gflight_search((leg,), SearchOptions(max_price=100), 10)
+        assert isinstance(board, gfid.Board)
+        found.append(board.insight)
+    assert found == [gfid.PriceInsight(90.0, 150.0, 400.0, "USD"), None]
