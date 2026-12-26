@@ -6846,8 +6846,7 @@ def _report_pages(asked: _PageAsk) -> None:
             skipped, pins = asked.short[i]
             count = f"; {skipped:d} of {pins:d} return boards skipped"
         if e is not None:
-            rung = _rung_reached(asked.gf_mode)
-            why = _gf_refusal(e, transport=rung, bags=asked.bags).note.removesuffix(".")
+            why = _missing_because(asked, e)
         elif i in asked.answered:
             why = (
                 f"its returns were not asked after page {(asked.stopped_at or 0) + 1:d} "
@@ -7251,13 +7250,19 @@ def _query_failed(e: Exception) -> GfBackendError:
     return failure
 
 
-def _pair_board(
-    page: tuple[Leg, ...], opts: SearchOptions, top_n: int, gf_mode: GfTransportMode, headed: bool
+def _further_board(
+    page: tuple[Leg, ...],
+    opts: SearchOptions,
+    top_n: int,
+    gf_mode: GfTransportMode,
+    headed: bool,
+    *,
+    separate_tickets: SeparateTickets = "off",
 ) -> Board[Any]:
-    """One airport pair's page. Any failure is typed, because a pair's page adds
-    to an answer the combined page already gave and may not end the search."""
+    """`_page_board` for a page asked once another has answered. Any failure is
+    typed, because this page adds to that answer and may not end the search."""
     try:
-        return _page_board(page, opts, top_n, gf_mode, headed)
+        return _page_board(page, opts, top_n, gf_mode, headed, separate_tickets=separate_tickets)
     except (GfBackendError, typer.Exit, typer.Abort):
         raise
     except Exception as e:
@@ -7391,7 +7396,7 @@ def _gflight_search(
             board = whole.ask(
                 i,
                 partial(
-                    _page_board,
+                    _further_board if combined else _page_board,
                     page,
                     opts,
                     top_n,
@@ -7409,7 +7414,7 @@ def _gflight_search(
         if whole.stop is None:
             paired = _ask_pairs(
                 split,
-                lambda page, mode: _pair_board(page, opts, top_n, mode, gf_headed),
+                lambda page, mode: _further_board(page, opts, top_n, mode, gf_headed),
                 cancelled=cancelled,
             )
         else:
