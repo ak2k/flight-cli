@@ -291,7 +291,12 @@ class _FakePage:
         ):
             raise RuntimeError("Cannot read properties of undefined")
         hints = dict(self.context.client_hints)
-        return {"uaFullVersion": hints.pop("fullVersion"), **hints}
+        hints["uaFullVersion"] = hints.pop("fullVersion")
+        return {
+            name: value
+            for name, value in hints.items()
+            if name not in _HIGH_ENTROPY or f'"{name}"' in expression
+        }
 
     def close(self) -> None:
         self.closed = True
