@@ -294,6 +294,9 @@ class _FakePage:
             )
         self.url = url
         outcome = self._outcomes[min(len(self.gotos) - 1, len(self._outcomes) - 1)]
+        if callable(outcome):
+            # What the site serves the User-Agent this navigation sent.
+            outcome = outcome(self.uas_at_goto[-1])
         # `BaseException` for the same reason as the body read: under the
         # narrower check a `KeyboardInterrupt` outcome is RETURNED as though it
         # were a response, and production then calls `.text()` on it — the fake

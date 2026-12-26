@@ -41,9 +41,12 @@ from flight_cli._gf_common import PageFetch
 from flight_cli._gf_errors import GfPageShapeError
 from flight_cli.domain import Leg, SearchOptions
 from flight_cli.models import SearchResult
+from test_gf_browser import _HEADED_UA, _HEADLESS_UA, _FakePage, _install, _page_of
+from test_gf_browser import _FakeResponse as _FakeNavigation
 from test_gf_full_board import _DEP, _RET, _SEARCH, _URL, _no_matrix, _one_way_filters
 
 if TYPE_CHECKING:
+    import pathlib
     from collections.abc import Callable
 
 _DIR = GFLIGHT_PAGE_DIR / "rung_parity"
@@ -107,35 +110,37 @@ class _UaClient:
         return self._session_obj
 
 
-class _Chrome:
-    """Rung 2's session, serving what its navigations read in turn, the last
-    page again once the others are spent."""
-
-    def __init__(self, *pages: str) -> None:
-        self._pages = list(pages)
-        self.navigations = 0
-
-    def get_html(self, _url: str) -> PageFetch:
-        self.navigations += 1
-        html = self._pages.pop(0) if len(self._pages) > 1 else self._pages[0]
-        return PageFetch(html, _URL, 200)
+# What Google answers the `HeadlessChrome` token with: a `ds:1` of two entries,
+# which holds no board.
+_REFUSED = _page("[null,null]")
 
 
-def _chrome_serving(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
-    def session(*, headed: bool) -> _Chrome:
-        return _Chrome(_html(name))
+def _chrome(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, *pages: str, headed: bool = False
+) -> _FakePage:
+    """Rung 2's Chrome, launched by the real session. Its navigations are
+    served `pages` in turn, the last again once the others are spent, or
+    `_REFUSED` where the User-Agent in effect says `HeadlessChrome`."""
 
-    monkeypatch.setattr(_gf_browser, "session", session)
+    def serving(html: str) -> Callable[[str], _FakeNavigation]:
+        def answer(ua: str) -> _FakeNavigation:
+            body = _REFUSED if "HeadlessChrome/" in ua else html
+            return _FakeNavigation(body=body, url=_URL, status=200, body_error=None)
+
+        return answer
+
+    pw = _install(monkeypatch, tmp_path, outcomes=[serving(html) for html in pages])
+    pw.chromium._context.user_agent = _HEADED_UA if headed else _HEADLESS_UA
+    return _page_of(pw)
 
 
-def _chrome(monkeypatch: pytest.MonkeyPatch, *pages: str) -> _Chrome:
-    chrome = _Chrome(*pages)
-
-    def session(*, headed: bool) -> _Chrome:
-        return chrome
-
-    monkeypatch.setattr(_gf_browser, "session", session)
-    return chrome
+def _read_by_chrome(*, headed: bool = False) -> gfid.Board[gfid.GFlightWithId]:
+    """Rung 2's board, its session closed as a search closes it."""
+    transport = gfid.GfTransport(mode="browser", headed=headed)
+    try:
+        return gfid._one_call_laddered(_one_way_filters(), transport)
+    finally:
+        _gf_browser.close_thread_session()
 
 
 def _serve(
@@ -153,31 +158,44 @@ _SINGLE_PAIRS = [
 ]
 
 
+@pytest.mark.parametrize("headed", [False, True], ids=["headless", "headed"])
 @pytest.mark.parametrize(
-    ("plain", "headless", "chrome"),
-    [
-        ("ds1_nyc_lon_curated", "ds1_nyc_lon_token", "ds1_nyc_lon_curated"),
-        *((plain, headless, plain) for plain, headless in _SINGLE_PAIRS),
-    ],
+    ("plain", "headless"),
+    [("ds1_nyc_lon_curated", "ds1_nyc_lon_token"), *_SINGLE_PAIRS],
     ids=["nyc-lon", "bos-lhr", "ewr-lgw", "jfk-lax"],
 )
 def test_both_rungs_read_one_board(
     plain: str,
     headless: str,
-    chrome: str,
+    headed: bool,
     gf_session: Callable[..., Any],
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
 ) -> None:
-    """Red at 0062f4c for nyc-lon alone: rung 1 sent `HeadlessChrome` and read
-    300 rows from USD488, where a plain `Chrome` reads 72 from USD679. A single
-    airport pair was one board under either UA, so its case is green there too."""
+    """Red at 0062f4c for nyc-lon, where rung 1 sent `HeadlessChrome` and read
+    300 rows from USD488 while a plain `Chrome` reads 72 from USD679, and for
+    every headless case, where Chrome kept its own UA."""
     gf_session()
     _serve(monkeypatch, plain=plain, headless=headless)
-    _chrome_serving(monkeypatch, chrome)
-    filters = _one_way_filters()
-    http = gfid._one_call_laddered(filters, gfid.HTTP_TRANSPORT)
-    browser = gfid._one_call_laddered(filters, gfid.GfTransport(mode="browser"))
-    assert _shape(http) == _shape(browser)
+    chrome = _chrome(monkeypatch, tmp_path, _html(plain), headed=headed)
+    http = gfid._one_call_laddered(_one_way_filters(), gfid.HTTP_TRANSPORT)
+    assert _shape(http) == _shape(_read_by_chrome(headed=headed))
+    assert len(chrome.gotos) == 1
+
+
+def test_chrome_under_its_own_headless_token_reads_no_board(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    """What makes the parity cases discriminate: with no override, the board
+    they read is refused."""
+
+    def left_alone(_context: Any, _page: Any) -> None:
+        return None
+
+    monkeypatch.setattr(_gf_browser, "_send_the_plain_chrome_token", left_alone)
+    _chrome(monkeypatch, tmp_path, _html("ds1_jfk_lax_curated"))
+    with pytest.raises(GfPageShapeError, match="ds:1 decoded to 2 top-level entries"):
+        _read_by_chrome()
 
 
 @pytest.mark.parametrize(
@@ -286,23 +304,25 @@ def test_a_search_whose_pages_carry_no_board_is_refused(
 
 @pytest.mark.parametrize("headed", [False, True], ids=["headless", "headed"])
 def test_a_chrome_page_with_no_board_is_navigated_again(
-    headed: bool, monkeypatch: pytest.MonkeyPatch
+    headed: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
 ) -> None:
     """Red at ef32ded, which refused the leg as a page-shape change at one
     navigation where rung 1 reads the same page again and lists its board."""
-    chrome = _chrome(monkeypatch, _NO_BOARD, _html("ds1_nyc_lon_chrome"))
-    transport = gfid.GfTransport(mode="browser", headed=headed)
-    board = gfid._one_call_laddered(_one_way_filters(), transport)
-    assert (_shape(board), chrome.navigations) == ((300, 488.0), 2)
+    pages = (_NO_BOARD, _html("ds1_nyc_lon_curated"))
+    chrome = _chrome(monkeypatch, tmp_path, *pages, headed=headed)
+    board = _read_by_chrome(headed=headed)
+    assert (_shape(board), len(chrome.gotos)) == ((72, 679.0), 2)
 
 
-def test_a_chrome_page_twice_with_no_board_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_chrome_page_twice_with_no_board_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
     """Red at ef32ded, which refused at one navigation. A navigation costs
     seconds where a rung-1 read costs one request, so two bound it."""
-    chrome = _chrome(monkeypatch, _NO_BOARD)
+    chrome = _chrome(monkeypatch, tmp_path, _NO_BOARD)
     with pytest.raises(GfPageShapeError, match="no readable ds:1 payload"):
-        gfid._one_call_laddered(_one_way_filters(), gfid.GfTransport(mode="browser"))
-    assert chrome.navigations == 2
+        _read_by_chrome()
+    assert len(chrome.gotos) == 2
 
 
 # ───────────────────────── the board's row cap ─────────────────────────
