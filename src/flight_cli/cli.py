@@ -7283,8 +7283,8 @@ def _ask_pairs(
     Chrome one at a time on this thread, since a session belongs to its thread
     and two cannot hold the profile. On `auto` a throttle the shared ladder
     could not clear moves the pages it left to Chrome, as it moves any other
-    page. Every page fails where no worker could start. `_SearchCancelledError`
-    once `cancelled`."""
+    page. A page already failed on `asked` is not read. Every other one fails
+    where no worker could start. `_SearchCancelledError` once `cancelled`."""
     from ._gflight_ids import escalate, escalated  # noqa: PLC0415 — fli
 
     boards: dict[int, Board[Any]] = {}
@@ -7295,17 +7295,18 @@ def _ask_pairs(
         if (board := asked.ask(i, partial(read, asked.pages[i], mode))) is not None:
             boards[i] = board
 
-    left: Iterable[int] = range(len(asked.pages))
+    left = [i for i in range(len(asked.pages)) if i not in asked.failed]
     if asked.gf_mode != TRANSPORT_BROWSER and not escalated():
+        first = left
         refused = _on_threads(
-            lambda i: ask(i, TRANSPORT_HTTP),
-            len(asked.pages),
+            lambda n: ask(first[n], TRANSPORT_HTTP),
+            len(first),
             workers=GF_PAIR_WORKERS,
             cancelled=cancelled,
         )
         if refused is not None:
             asked.failed.update(dict.fromkeys(left, _query_failed(refused)))
-        left = ()
+        left = []
         # Not `asked.stop`: a page in flight at the throttle can meet a stop of
         # its own after it.
         throttled = any(isinstance(e, GfThrottledError) for e in asked.failed.values())
@@ -7335,14 +7336,23 @@ def _report_pairs(asked: _PageAsk) -> None:
         )
 
 
-def _tabs_unread(combined: dict[int, Board[Any]], *, pages: int) -> dict[int, GfBackendError]:
+def _page_limit(*, sellers: bool) -> str:
+    """The bound a page was left out for, as a clause."""
+    counted = ", the seller lookup included" if sellers else ""
+    return f"one search loads at most {MAX_GF_SEARCH_PAGES:d} Google pages{counted}"
+
+
+def _tabs_unread(
+    combined: dict[int, Board[Any]], *, pages: int, sellers: bool
+) -> dict[int, GfBackendError]:
     """Why each combined page's Cheapest tab went unread: Google refused it, or the
     search had no room for it, said once for every tab of the `pages` left out."""
     tabs = {i: b.separate_failed for i, b in combined.items() if b.separate_failed is not None}
     if left_out := [i for i, e in tabs.items() if isinstance(e, GfPageBudgetError)]:
+        whose = f"those of {len(left_out):d} of the {pages:d} combined pages"
         unasked = GfPageBudgetError(
-            f"one search loads at most {MAX_GF_SEARCH_PAGES:d} Google pages, which left no room "
-            f"for those of {len(left_out):d} of the {pages:d} combined pages"
+            f"{_page_limit(sellers=sellers)}, which left no room for "
+            f"{whose if pages > 1 else 'them'}"
         )
         tabs.update(dict.fromkeys(left_out, unasked))
     return tabs
@@ -7362,6 +7372,7 @@ def _gflight_search(
     gf_headed: bool = False,
     *,
     separate_tickets: SeparateTickets = "off",
+    sellers: bool = False,
     cancelled: Callable[[], bool] = _never,
 ) -> list[Any]:
     """`_gflight_results`, and on a one-way leg of 2 to `MAX_GF_PAIR_PAGES`
@@ -7377,9 +7388,12 @@ def _gflight_search(
 
     What describes the search as asked comes from the combined page alone: the
     price insight, history and facets, the top-flight marks and the Cheapest
-    tab, which goes unread, and is named, where the search would load more than
-    `MAX_GF_SEARCH_PAGES`. A row on both kinds of page is counted on both, so `dropped`, `unread`
+    tab. A row on both kinds of page is counted on both, so `dropped`, `unread`
     and `stop_drops` are the larger of the two totals, not their sum.
+
+    The search loads at most `MAX_GF_SEARCH_PAGES`, the booking page the caller
+    opens after it for `sellers` included. Past that a Cheapest tab goes unread
+    first, then a pair page, and each is named.
 
     `cancelled` ends the pair pages, those in flight included, with
     `_SearchCancelledError`."""
@@ -7409,10 +7423,13 @@ def _gflight_search(
         gf_mode=gf_mode,
         bags=bags,
     )
-    tabs_that_fit = MAX_GF_SEARCH_PAGES - len(whole.pages) - len(pairs)
+    room = MAX_GF_SEARCH_PAGES - len(whole.pages) - sellers
+    split.failed.update(
+        dict.fromkeys(range(room, len(pairs)), GfPageBudgetError(_page_limit(sellers=sellers)))
+    )
     combined: dict[int, Board[Any]] = {}
     paired: list[Board[Any]] = []
-    with _browser_scope(gf_mode), shared_throttle_ladder(), tab_room(tabs_that_fit):
+    with _browser_scope(gf_mode), shared_throttle_ladder(), tab_room(room - len(pairs)):
         for i, page in enumerate(whole.pages):
             board = whole.ask(
                 i,
@@ -7441,7 +7458,9 @@ def _gflight_search(
         else:
             split.unasked.update(range(len(pairs)))
     boards = list(combined.values())
-    separate_failed = whole.tab_refusal(_tabs_unread(combined, pages=len(whole.pages)))
+    separate_failed = whole.tab_refusal(
+        _tabs_unread(combined, pages=len(whole.pages), sellers=sellers)
+    )
     whole.report()
     _report_pairs(split)
     unmarked = [Board([_without_top_marks(r) for r in b]) for b in paired]
@@ -8577,6 +8596,7 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
                 gf_mode,
                 gf_headed,
                 separate_tickets="off" if unchecked else separate_tickets,
+                sellers=sellers,
             )
     except GfBackendError as e:
         refusal = _gf_refusal(e, transport=_rung_reached(gf_mode), bags=opts.bags is not None)
@@ -9787,6 +9807,7 @@ def _run_enriched_path(  # noqa: PLR0912, PLR0915 — one weave's outcome arms, 
                     gf_mode,
                     gf_headed,
                     separate_tickets="off" if unchecked else separate_tickets,
+                    sellers=sellers,
                     cancelled=lambda: weave.cancel_called,
                 )
             except _SearchCancelledError:
