@@ -10561,7 +10561,8 @@ def _run_gflight_multi(
             ).remedy
             tail = f" {remedy}" if remedy else ""
             err.print(f"[yellow]Google Flights {cab.value}: {refusal.note}.{tail}[/]")
-            _note_separate_tickets(e, gf_mode=gf_mode, bags=opts.bags is not None, cabin=cab)
+            bags = opts.bags is not None
+            _note_separate_tickets(e, gf_mode=TRANSPORT_HTTP, bags=bags, cabin=cab)
         except (typer.Exit, typer.Abort):  # an orderly exit is not a failure
             # `typer.Exit` subclasses `RuntimeError` on the installed click, so
             # the arm below would swallow the stop and print the exit CODE as

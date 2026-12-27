@@ -26,6 +26,7 @@ from flight_cli import _gflight_ids as gfid
 from flight_cli._gf_common import PageFetch
 from flight_cli._gf_errors import (
     GfBackendError,
+    GfBrowserUnavailableError,
     GfThrottledError,
     GfTransportError,
     GfUpstreamStatusError,
@@ -1288,3 +1289,20 @@ def test_a_tabs_stop_that_ends_an_empty_search_is_said_once(
     assert result.exit_code == 1, result.output
     said = _flat(result.stderr)
     assert said.count("Google Flights rate-limited") == 1, said
+
+
+def test_a_cabins_throttled_tab_names_no_browser_where_chrome_could_not_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every cabin is asked over http once Chrome cannot open."""
+    wall = GfThrottledError("rate-limited")
+    google = _returns_refused([("JFK", "LAX")], _pair("JFK", "LAX"), tab=wall)
+
+    def browser(*_a: Any, **_kw: Any) -> gfid.Board[gfid.GFlightWithId]:
+        raise GfBrowserUnavailableError("no Chrome")
+
+    monkeypatch.setattr(gfid, "_one_call_browser", browser)
+    argv = (*_FAST, "--cabin", "economy,business", "--gf-transport", "browser")
+    said = _flat(_search(monkeypatch, google, "JFK", "LAX", *argv, ret=True).stderr)
+    unread = "itineraries on separate tickets not read: Google Flights rate-limited."
+    assert said.count(unread) == 2, said
