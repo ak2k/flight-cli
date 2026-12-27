@@ -115,6 +115,7 @@ from ._gf_errors import (
     GfThrottledError,
     GfTransportError,
     GfUpstreamStatusError,
+    query_failed,
 )
 from .fli_bridge import fli_airline, fli_airports
 from .links import build_search_tfs, google_flights_search_page_url
@@ -3128,6 +3129,7 @@ def search_with_ids(  # noqa: PLR0915 — one arm per way a pin ends, each accou
     prefer: Sequence[ItineraryKey] = (),
     separate_tickets: SeparateTickets = "off",
     fits: Callable[[int, GFlightWithId], bool] | None = None,
+    stop_drops: StopDrops | None = None,
 ) -> Board[GFlightWithId | tuple[GFlightWithId, ...]] | None:
     """Drop-in for fli's `SearchFlights().search()` but each result carries
     its Google Flights opaque flight_id.
@@ -3182,7 +3184,8 @@ def search_with_ids(  # noqa: PLR0915 — one arm per way a pin ends, each accou
     (`_with_separate_tickets`). Only the search itself does; a pinned leg never
     does. A round trip with `top_n` 0 pins nothing and answers with that tab's
     rows alone, for a page of a search asked as several whose outbounds are
-    pinned on other pages."""
+    pinned on other pages. `stop_drops` is the tally `keep` adds to, which a
+    Cheapest tab that `keep` breaks on leaves as it was."""
     if first is None:
         first = outbound_page(filters, transport=transport, currency=currency)
 
@@ -3197,6 +3200,7 @@ def search_with_ids(  # noqa: PLR0915 — one arm per way a pin ends, each accou
             currency=currency,
             keep=keep,
             fits=fits,
+            stop_drops=stop_drops,
         )
         if separate_tickets != "off" and not selected_count
         else None
@@ -3266,7 +3270,7 @@ def search_with_ids(  # noqa: PLR0915 — one arm per way a pin ends, each accou
             # GETs, not ten ladders.
             refused.append(e)
             lost.append(_lost_pin(picked, str(e), currency))
-            unread += e.unread if isinstance(e, _PageUnreadError) else 0
+            unread += e.unread
             continue
         if nxt is None:
             empty += 1
@@ -3340,6 +3344,8 @@ def search_with_ids(  # noqa: PLR0915 — one arm per way a pin ends, each accou
         empty=empty,
         lost=lost,
         browser=transport.mode == TRANSPORT_BROWSER or escalated(),
+        tab=answer.separate_failed,
+        unread=answer.unread - first.unread,
     )
     return answer
 
@@ -3353,6 +3359,7 @@ def _with_separate_tickets(
     currency: str,
     keep: Callable[[int, GFlightWithId], bool] | None,
     fits: Callable[[int, GFlightWithId], bool] | None = None,
+    stop_drops: StopDrops | None = None,
     stopped: GfBackendError | None = None,
 ) -> Board[GFlightWithId | tuple[GFlightWithId, ...]]:
     """`answer` with the Cheapest tab's separate-ticket itineraries added
@@ -3372,11 +3379,13 @@ def _with_separate_tickets(
 
     The page is not fetched when pinning stopped on a wall, the network or the
     browser, because it would meet the same one, nor when the search has no room
-    left for it (`tab_room`). A refusal of this page leaves
-    `answer` as it is and says why on `separate_failed`.
+    left for it (`tab_room`). A refusal of this page, or any other error reading
+    it, leaves `answer` as it is and says why on `separate_failed`.
 
     The page's unread rows are added to `answer`'s, as its filtered marked rows
-    are to its dropped ones: a flight on one of them is on Google's board."""
+    are to its dropped ones: a flight on one of them is on Google's board. Where
+    the filter could not read one of its marked rows, they all count as unread, and
+    none of them in `stop_drops`."""
 
     def with_notes(
         rows: Iterable[GFlightWithId | tuple[GFlightWithId, ...]],
@@ -3410,17 +3419,32 @@ def _with_separate_tickets(
     room = _tab_room.get()
     if room is not None and not room.take():
         return with_notes(answer, failed=GfPageBudgetError("the search may load no more pages"))
+    unparsed = 0
+    over = None if stop_drops is None else (stop_drops.rows, stop_drops.ceiling)
     try:
         page = _with_board_currency(
             _one_call_laddered(filters, transport, currency=currency, cheapest=True), currency
         )
-    except GfBackendError as e:
-        unparsed = e.unread if isinstance(e, _PageUnreadError) else 0
-        return with_notes(answer, failed=e, unread=unparsed)
-    listed = [
-        replace(m, top_flight=False) for r in page if (m := _marked_listing(r, fits)) is not None
-    ]
-    marked = [r for r in listed if keep is None or keep(0, r)]
+        # What stays unread where `fits` breaks: every itinerary with a marked listing.
+        unparsed = page.unread + sum(
+            any(o.ticketing is not None for o in (r, *r.others)) for r in page
+        )
+        listed = [
+            replace(m, top_flight=False)
+            for r in page
+            if (m := _marked_listing(r, fits)) is not None
+        ]
+        # Where `keep` breaks: those it is handed. The base board shows the others.
+        unparsed = page.unread + len(listed)
+        marked = [r for r in listed if keep is None or keep(0, r)]
+    except Exception as e:  # noqa: BLE001 — the tab is an extra read; the board stands
+        # The page's own board was read, so no error here costs it.
+        failed = e if isinstance(e, GfBackendError) else query_failed(e)
+        if isinstance(e, _PageUnreadError):
+            unparsed = e.unread
+        if stop_drops is not None and over is not None:
+            stop_drops.rows, stop_drops.ceiling = over
+        return with_notes(answer, failed=failed, unread=unparsed)
     # Counted with the base's, so an answer they would have filled reads as
     # none matching the routing, not as Google having no flights.
     filtered = len(listed) - len(marked)
@@ -3478,6 +3502,8 @@ def _report_pin_outcome(
     empty: int = 0,
     lost: Sequence[str] = (),
     browser: bool = False,
+    tab: GfBackendError | None = None,
+    unread: int = 0,
 ) -> None:
     """Account for what the pin loop met: a counted warning, or a raise.
 
@@ -3488,6 +3514,8 @@ def _report_pin_outcome(
     before any raise: a count says the table is short, and only the names say
     which outbounds a user can look up elsewhere. `browser` is whether the stop
     was met on the browser rung, which words a throttle as `cli._gf_refusal` does.
+    `tab` is why the Cheapest tab went unread and `unread` how many rows did, past the
+    outbound page's: an error raised here carries them, since no board does.
 
     Raising is for the case where nothing at all was served — then the refusal
     IS the outcome, and swallowing it reports a round trip with no return legs
@@ -3538,6 +3566,7 @@ def _report_pin_outcome(
         log.warning("%s", line)
     if stopped is not None:
         if not served:
+            stopped.unread = unread
             raise stopped
     elif refused and not served:
         # "Nothing was served", rather than "every pin refused": one pin
@@ -3562,6 +3591,8 @@ def _report_pin_outcome(
         # matters because `cli._gf_refusal` words each kind differently: a 503
         # arriving last speaks for boards that stopped parsing. Ranking the
         # kinds is the alternative, and it needs a rule this loop does not have.
+        refused[-1].separate_failed = tab
+        refused[-1].unread = unread
         raise refused[-1]
 
 

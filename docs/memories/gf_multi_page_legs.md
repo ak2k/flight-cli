@@ -130,7 +130,12 @@ the next page is asked. A throttle, a spent transport ladder or a dead browser
 is not a fact about one page, as in the pin loop above, so it stops the asking,
 and each page after it is named `not asked after page N stopped the search`.
 One met by a page's Cheapest tab stops it too: that page's board answered, so
-no page line names it, and the separate-ticket line says why. A
+no page line names it, and the separate-ticket line says why. Any error in a
+tab leaves the page's board as it was. An untyped one costs that tab alone: the
+next page is still asked, and the tab's line says `the query failed: <error>`. A
+page whose return boards were all refused is raised as that refusal, which
+carries its tab's failure (`GfBackendError.separate_failed`): the failure is
+said, and stops the search, as an answered page's does. A
 round trip asks every page's outbounds before any page's returns, so a page
 whose outbounds answered before the stop is named `its returns were not asked
 after page N stopped the search`, and no GET follows a throttle.
@@ -156,11 +161,14 @@ alone too, marks it `combined` as well, which narrows the answer and names no ca
 ([gf_browser_rung.md](gf_browser_rung.md)). `unread`, the rows a page served that the parser could not
 read, is summed as `dropped` is, an outbound page that holds no pin included.
 So are the rows of a page missing because none of them parsed: Google served
-them. Where a board is partial and counts unread rows, a Matrix-only row says
-`google_unread`, not the `not_on_google` the partial board alone leaves, as it
-would on one page: its trip may be one of the unread rows.
+them. So are those that a page whose return boards were refused left unread on
+its returns and its Cheapest tab (`GfBackendError.unread`). Where a board is
+partial and counts unread rows, a Matrix-only row says `google_unread`, not the
+`not_on_google` the partial board alone leaves, as it would on one page: its
+trip may be one of the unread rows.
 The rows over the stop ceiling are summed as `dropped` is, each counted once,
-for the one stderr line the merged board prints. So is `separate_hidden`, and a
+for the one stderr line the merged board prints. A tab the row filter breaks on
+adds none: its marked rows all count as unread. So is `separate_hidden`, and a
 page's marked rows are filtered and counted into `dropped` as on one page.
 `separate_failed` is the first page's, in page order, for the one line that
 says the Cheapest tab went unread; a page holding no pin that the search did
@@ -168,7 +176,8 @@ not reach after a stop takes the stop's error, since no page line names it.
 A tab that stopped the search, when no page line names that stop, is
 `separate_failed` ahead of an earlier page's refusal. Every other page's
 refused tab that no line names is said on a line of its own
-(`_PageAsk.displaced`).
+(`_PageAsk.displaced`). Where nothing merged and an error is raised, no tab line
+is printed, so the first page's failed tab has a line of its own too.
 Under `--gf-transport browser` one Chrome serves every page
 (`cli._browser_scope`).
 The pin loop and "A partial round trip is a success, deliberately" are in

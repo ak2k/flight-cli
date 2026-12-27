@@ -12,7 +12,8 @@ import signal
 import threading
 import time
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from curl_cffi.requests.exceptions import TooManyRedirects
@@ -25,6 +26,7 @@ from flight_cli import _gflight_ids as gfid
 from flight_cli._gf_common import PageFetch
 from flight_cli._gf_errors import (
     GfBackendError,
+    GfBrowserUnavailableError,
     GfThrottledError,
     GfTransportError,
     GfUpstreamStatusError,
@@ -35,15 +37,23 @@ from test_envelope import _envelope_of
 from test_gf_chunked_search import (
     _DEP,
     _EAST,
+    _EX6_FROM,
+    _EX6_PAGES,
+    _EX6_TO,
     Page,
+    _booked_in,
     _codes,
     _flat,
     _Google,
     _marked,
+    _matrix_lists,
+    _matrix_only_reasons,
     _no_backoff,  # noqa: F401  # pyright: ignore[reportUnusedImport] - autouse fixture
     _numbers,
+    _one_stop,
     _row,
     _search,
+    _unreadable,
 )
 from test_gf_separate_tickets import _answer, _matrix_answers
 from test_gf_server_error import _STUB
@@ -1099,3 +1109,304 @@ def test_the_combined_pages_history_and_facets_are_the_searchs(
     assert (len(board.page_histories), len(board.page_facets)) == (
         (0, 0) if len(told) == 1 else (2, 2)
     )
+
+
+@pytest.mark.parametrize(
+    ("origins", "pages"),
+    [(("JFK",), 1), (("JFK", "EWR"), 1), (_EAST, 2)],
+    ids=["one-pair", "one-combined-page", "two-combined-pages"],
+)
+def test_a_cheapest_tab_that_breaks_untyped_leaves_its_page_answered(
+    monkeypatch: pytest.MonkeyPatch, origins: tuple[str, ...], pages: int
+) -> None:
+    google = _Google(
+        [(o, "LAX") for o in origins],
+        refuse_cheapest=lambda _page: TooManyRedirects("too many redirects"),
+    )
+
+    def call(filters: Any, **kw: Any) -> gfid.Board[gfid.GFlightWithId]:
+        insight = gfid.PriceInsight(100.0, 150.0, 300.0, "USD")
+        return gfid.Board(google(filters, **kw), insight=insight)
+
+    result = _search(monkeypatch, call, ",".join(origins), "LAX", *_ENVELOPE)
+    assert result.exit_code == 0, result.output
+    assert len(google.cheapest) == pages
+    env = _envelope_of(result)
+    assert len([r for c in env["results"] for r in c["rows"]]) == len(origins)
+    assert len(env["insight"]) == pages
+    assert env["complete"] is False
+    said = _flat(result.stderr)
+    assert "is missing" not in said, said
+    unread = "separate tickets not read: the query failed: too many redirects."
+    assert said.count(unread) == pages, said
+
+
+def test_the_multi_page_note_says_an_untyped_tab_error_costs_that_tab_alone() -> None:
+    """The memory note on paged searches states what a tab that breaks untyped costs."""
+    note = Path(__file__).resolve().parent.parent / "docs/memories/gf_multi_page_legs.md"
+    text = " ".join(note.read_text(encoding="utf-8").split())
+    assert (
+        "Any error in a tab leaves the page's board as it was. An untyped one costs that tab "
+        "alone: the next page is still asked, and the tab's line says "
+        "`the query failed: <error>`." in text
+    )
+
+
+@pytest.mark.parametrize("hide", [(), ("--no-separate-tickets",)], ids=["show", "hide"])
+@pytest.mark.parametrize(("origins", "pages"), [(("JFK",), 1), (_EAST, 2)], ids=["one", "two"])
+def test_a_cheapest_tab_row_the_filter_cannot_read_costs_that_tab_alone(
+    monkeypatch: pytest.MonkeyPatch, origins: tuple[str, ...], pages: int, hide: tuple[str, ...]
+) -> None:
+    bad_id: Any = 99  # the row parser passes an id of any type on
+    google = _Google(
+        [(o, "LAX") for o in origins],
+        marked=lambda page: [
+            replace(_marked(_row(960, _DEP, page[0][0], "LAX", 50.0)), flight_id=bad_id)
+        ],
+    )
+    argv = (*_ENVELOPE, *hide, "--extension", "MAXCONNECT 5:00")
+    result = _search(monkeypatch, google, ",".join(origins), "LAX", *argv)
+    assert result.exit_code == 0, result.output
+    env = _envelope_of(result)
+    assert len([r for c in env["results"] for r in c["rows"]]) == len(origins)
+    assert env["complete"] is False
+    unread = "separate tickets not read: the query failed: 1 validation error for Slice"
+    assert _flat(result.stderr).count(unread) == len(google.cheapest) == pages, result.stderr
+
+
+def test_an_untyped_reason_that_ends_in_a_full_stop_is_said_with_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    error = TooManyRedirects("30 redirects followed. See the page for more details.")
+    google = _Google([("JFK", "LAX")], refuse_cheapest=lambda _page: error)
+    result = _search(monkeypatch, google, "JFK", "LAX", *_ENVELOPE)
+    assert result.exit_code == 0, result.output
+    assert _flat(result.stderr).endswith(f"not read: the query failed: {error}"), result.stderr
+
+
+def _returns_refused(pairs: list[tuple[str, str]], *pages: Page, tab: Exception) -> _Google:
+    """A Google that refuses every return board of `pages` with a 503, and breaks
+    their Cheapest tabs with `tab`."""
+
+    def refuse(page: Page) -> Exception | None:
+        pinned = google.calls[-1][1] is not None
+        return GfUpstreamStatusError(503) if pinned and page in pages else None
+
+    google = _Google(
+        pairs, refuse=refuse, refuse_cheapest=lambda page: tab if page in pages else None
+    )
+    return google
+
+
+@pytest.mark.parametrize("stops", [True, False], ids=["throttled", "untyped"])
+def test_a_tab_that_fails_after_its_pages_returns_were_refused_is_acted_on(
+    monkeypatch: pytest.MonkeyPatch, stops: bool
+) -> None:
+    """One outbound a page, and page 2 of 4 refuses its one return board."""
+    pairs = [("JFK", "LHR"), ("JFK", "VIE"), ("IAD", "LHR"), ("IAD", "VIE")]
+    tab = GfThrottledError("rate-limited") if stops else TooManyRedirects("too many redirects")
+    google = _returns_refused(pairs, _EX6_PAGES[1], tab=tab)
+    argv = (*_ENVELOPE, "--gf-transport", "http")
+    result = _search(monkeypatch, google, ",".join(_EX6_FROM), ",".join(_EX6_TO), *argv, ret=True)
+    assert result.exit_code == 0, result.output
+    asked = _EX6_PAGES[:2] if stops else _EX6_PAGES
+    assert [p for p, pin in google.calls if pin is not None] == asked
+    assert list(dict.fromkeys(google.cheapest)) == asked
+    said = _flat(result.stderr)
+    assert "is missing: Google Flights returned HTTP 503." in said, said
+    why = "Google Flights rate-limited" if stops else _ODD
+    assert said.count(f"{_TABS_UNREAD} {why}.") == 1, said
+
+
+@pytest.mark.parametrize(
+    ("argv", "lines"),
+    [
+        (_FAST, 1),
+        ((), 1),
+        ((*_FAST, "--cabin", "economy,business"), 2),
+        ((*_FAST, "--cabin", "economy,business", "--gf-transport", "browser"), 2),
+    ],
+    ids=["google", "default", "cabins", "cabins-in-chrome"],
+)
+def test_a_tab_that_breaks_beside_refused_returns_is_said_with_the_refusal(
+    monkeypatch: pytest.MonkeyPatch, argv: tuple[str, ...], lines: int
+) -> None:
+    _matrix_answers(monkeypatch, _answer())
+    google = _returns_refused(
+        [("JFK", "LAX")], _pair("JFK", "LAX"), tab=TooManyRedirects("too many redirects")
+    )
+
+    def browser(filters: Any, *, headed: bool, **kw: Any) -> gfid.Board[gfid.GFlightWithId]:
+        del headed
+        return google(filters, **kw)
+
+    monkeypatch.setattr(gfid, "_one_call_browser", browser)
+    result = _search(monkeypatch, google, "JFK", "LAX", *argv, ret=True)
+    said = _flat(result.output)
+    assert said.lower().count(f"itineraries on separate tickets not read: {_ODD}.") == lines, said
+    assert said.count("Google Flights returned HTTP 503") >= 1, said
+
+
+@pytest.mark.parametrize("unread", [0, 2])
+def test_the_rows_of_a_tab_the_filter_cannot_read_are_counted_as_unread(
+    monkeypatch: pytest.MonkeyPatch, unread: int
+) -> None:
+    """`unread` rows the parser could not read, and one on separate tickets that
+    the filter could not: Google lists a flight on any of them."""
+    bad_id: Any = 99
+    marked = replace(_marked(_row(960, _DEP, "JFK", "LAX", 50.0)), flight_id=bad_id)
+    google = _Google([("JFK", "LAX")], marked=lambda _page: [marked])
+
+    def call(filters: Any, *, cheapest: bool = False, **kw: Any) -> gfid.Board[gfid.GFlightWithId]:
+        board = google(filters, cheapest=cheapest, **kw)
+        return gfid.Board(board, unread=unread) if cheapest else board
+
+    result = _search(monkeypatch, call, "JFK", "LAX", *_ENVELOPE, "--extension", "MAXCONNECT 5:00")
+    notes = _envelope_of(result)["notes"]
+    rows = f"Google Flights: {unread + 1} economy rows its pages served could not be read"
+    assert any(n.startswith(rows) for n in notes), notes
+
+
+@pytest.mark.parametrize("ret", [False, True], ids=["one-way", "round-trip"])
+@pytest.mark.parametrize("failed", [0, 1], ids=["first-refused", "second-refused"])
+def test_a_broken_tab_is_said_where_another_pages_refusal_ends_the_search(
+    monkeypatch: pytest.MonkeyPatch, failed: int, ret: bool
+) -> None:
+    google = _Google(
+        [],
+        refuse=lambda page: GfUpstreamStatusError(503) if page == _HALVES[failed] else None,
+        refuse_cheapest=lambda _page: TooManyRedirects("too many redirects"),
+    )
+    result = _search(monkeypatch, google, ",".join(_EAST), "LAX", *_FAST, ret=ret)
+    assert result.exit_code == 1, result.output
+    said = _flat(result.stderr)
+    unread = f"): itineraries on separate tickets not read: {_ODD}."
+    assert said.count(unread) == 1, said
+    assert f"Google Flights page {2 - failed} of 2 (" in said.partition(unread)[0], said
+
+
+def test_a_tabs_stop_that_ends_an_empty_search_is_said_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    google = _Google([], refuse_cheapest=lambda _page: GfThrottledError("rate-limited"))
+    argv = (*_FAST, "--gf-transport", "http")
+    result = _search(monkeypatch, google, ",".join(_EAST), "LAX", *argv)
+    assert result.exit_code == 1, result.output
+    said = _flat(result.stderr)
+    assert said.count("Google Flights rate-limited") == 1, said
+
+
+def test_a_cabins_throttled_tab_names_no_browser_where_chrome_could_not_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every cabin is asked over http once Chrome cannot open."""
+    wall = GfThrottledError("rate-limited")
+    google = _returns_refused([("JFK", "LAX")], _pair("JFK", "LAX"), tab=wall)
+
+    def browser(*_a: Any, **_kw: Any) -> gfid.Board[gfid.GFlightWithId]:
+        raise GfBrowserUnavailableError("no Chrome")
+
+    monkeypatch.setattr(gfid, "_one_call_browser", browser)
+    argv = (*_FAST, "--cabin", "economy,business", "--gf-transport", "browser")
+    said = _flat(_search(monkeypatch, google, "JFK", "LAX", *argv, ret=True).stderr)
+    unread = "itineraries on separate tickets not read: Google Flights rate-limited."
+    assert said.count(unread) == 2, said
+
+
+@pytest.mark.parametrize(
+    ("broken", "beside"),
+    [({"flight_id": 99}, True), ({"amenities": None}, False)],
+    ids=["row-check", "cabin-check"],
+)
+def test_a_tab_fare_listed_in_a_second_cabin_that_cannot_be_read_is_counted_as_unread(
+    monkeypatch: pytest.MonkeyPatch, broken: dict[str, Any], beside: bool
+) -> None:
+    """The tab lists AA960 in first on one ticket and again in economy on separate
+    tickets, the listing `+CABIN 3` takes. AA961, `beside` it, is taken on one
+    ticket, so the base board shows it and it is not unread."""
+
+    def listed(number: int, cabin: str, **kw: Any) -> gfid.GFlightWithId:
+        row = _row(number, _DEP, "JFK", "LAX", 50.0)
+        return replace(_booked_in(row, cabin), others=(replace(_marked(row), **kw),))
+
+    rows = [listed(961, "ECONOMY")] * beside + [listed(960, "FIRST", **broken)]
+    google = _Google([("JFK", "LAX")], marked=lambda _page: rows)
+    monkeypatch.setattr(cli, "_matrix_into", _matrix_lists(("AA960", _DEP, "JFK", "LAX")))
+    argv = ("--enrich", "--format", "json", "--cabin", "economy", "--ext", "+CABIN 3")
+    result = _search(monkeypatch, google, "JFK", "LAX", *argv)
+    assert _matrix_only_reasons(result) == [["google_unread"]]
+    assert json.loads(result.stdout)["cross_check"]["google"]["unread"] == 1
+
+
+@pytest.mark.parametrize(
+    ("first", "last", "bad", "unparsed", "returns", "lost"),
+    [
+        (GfUpstreamStatusError(503), GfUpstreamStatusError(503), 1, 2, 3, 3),
+        (GfUpstreamStatusError(503), GfUpstreamStatusError(503), 0, 2, 3, 2),
+        (_unreadable(3), GfUpstreamStatusError(503), 0, 0, 3, 3),
+        (GfUpstreamStatusError(503), _unreadable(3), 1, 0, 3, 4),
+        (_unreadable(3), GfThrottledError("rate-limited"), 0, 0, 1, 3),
+    ],
+    ids=["tab-broke", "tab-read", "first-return", "last-return", "throttled"],
+)
+def test_the_rows_left_unread_on_a_page_whose_returns_were_refused_are_counted_once(
+    monkeypatch: pytest.MonkeyPatch,
+    first: GfBackendError,
+    last: GfBackendError,
+    bad: int,
+    unparsed: int,
+    returns: int,
+    lost: int,
+) -> None:
+    """Page 2 of 4 has two outbounds and is refused both their returns, `first` then
+    `last`, and `lost` rows go unread on those returns and its Cheapest tab: `bad`
+    the filter breaks on and `unparsed` the parser could not read. Each of the 4
+    outbound pages and the `returns` other pages' returns leaves one row unread."""
+    second, bad_id = _EX6_PAGES[1], cast("Any", 99)
+    broken = replace(_marked(_row(960, _DEP, "JFK", "VIE", 50.0)), flight_id=bad_id)
+
+    def refuse(page: Page) -> Exception | None:
+        pin = google.calls[-1][1]
+        return None if pin is None or page != second else first if pin == 1 else last
+
+    google = _Google(
+        [("JFK", "LHR"), ("JFK", "VIE"), ("IAD", "LHR"), ("IAD", "VIE"), ("LGA", "VIE")],
+        refuse=refuse,
+        marked=lambda page: [broken] * bad if page == second else [],
+        unread=1,
+    )
+
+    def call(filters: Any, *, cheapest: bool = False, **kw: Any) -> gfid.Board[gfid.GFlightWithId]:
+        board = google(filters, cheapest=cheapest, **kw)
+        on_second = cheapest and google.cheapest[-1] == second
+        return gfid.Board(board, unread=unparsed) if on_second else board
+
+    argv = (*_ENVELOPE, "--gf-transport", "http", "--extension", "MAXCONNECT 5:00")
+    result = _search(monkeypatch, call, ",".join(_EX6_FROM), ",".join(_EX6_TO), *argv, ret=True)
+    assert result.exit_code == 0, result.output
+    notes = _envelope_of(result)["notes"]
+    rows = f"Google Flights: {4 + returns + lost} economy rows its pages served could not be read"
+    assert any(n.startswith(rows) for n in notes), notes
+
+
+@pytest.mark.parametrize("own", [0, 1], ids=["none-on-the-page", "one-on-the-page"])
+def test_a_tab_the_filter_breaks_on_adds_no_row_over_the_stop_ceiling(
+    monkeypatch: pytest.MonkeyPatch, own: int
+) -> None:
+    """The tab holds a one-stop row, then one the filter breaks on, so both are
+    unread. The page has `own` one-stop rows, which the ceiling line still counts."""
+    bad_id: Any = 99
+    broken = replace(_marked(_row(960, _DEP, "JFK", "LAX", 50.0)), flight_id=bad_id)
+    google = _Google(
+        [("JFK", "LAX")],
+        added=lambda _page: [_one_stop(900, "JFK", "LAX")] * own,
+        marked=lambda _page: [_marked(_one_stop(910, "JFK", "LAX")), broken],
+    )
+    argv = (*_ENVELOPE, "--stops", "0", "--extension", "MAXCONNECT 5:00")
+    result = _search(monkeypatch, google, "JFK", "LAX", *argv)
+    assert result.exit_code == 0, result.output
+    notes = _envelope_of(result)["notes"]
+    assert any(n.startswith("Google Flights: 2 economy rows its pages") for n in notes), notes
+    over = [n for n in notes if "over the stop ceiling" in n]
+    assert len(over) == own, notes
+    assert all(n.startswith("Google Flights returned 1 row over") for n in over), over
