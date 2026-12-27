@@ -162,9 +162,10 @@ alone too, marks it `combined` as well, which narrows the answer and names no ca
 read, is summed as `dropped` is, an outbound page that holds no pin included.
 So are the rows of a page missing because none of them parsed: Google served
 them. So are those that a page whose return boards were refused left unread on
-its returns and its Cheapest tab (`GfBackendError.unread`). Where a board is partial and counts unread rows, a Matrix-only row says
-`google_unread`, not the `not_on_google` the partial board alone leaves, as it
-would on one page: its trip may be one of the unread rows.
+its returns and its Cheapest tab (`GfBackendError.unread`). Where a board is
+partial and counts unread rows, a Matrix-only row says `google_unread`, not the
+`not_on_google` the partial board alone leaves, as it would on one page: its
+trip may be one of the unread rows.
 The rows over the stop ceiling are summed as `dropped` is, each counted once,
 for the one stderr line the merged board prints. A tab the row filter breaks on
 adds none: its marked rows all count as unread. So is `separate_hidden`, and a
