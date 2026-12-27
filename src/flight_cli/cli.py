@@ -5651,7 +5651,7 @@ def _refuse_dry_run(route: str) -> NoReturn:
     err.print(
         "[red]--dry-run does not cover "
         + _safe_text(route)
-        + " searches yet; it prints a one-slice Matrix query.[/]",
+        + " searches yet; it prints a one-cabin Matrix query.[/]",
         soft_wrap=True,
     )
     raise typer.Exit(2)
@@ -5667,19 +5667,17 @@ def _dry_run_matrix(
     slices: bool,
     output: str,
 ) -> None:
-    """`search --dry-run`: print the one-slice Matrix query without sending it.
+    """`search --dry-run`: print the one-cabin Matrix query without sending it.
 
     Only that route is covered; any other leaves with exit 2 and one line naming
     it, so each later route can add its own. Nothing here opens a client."""
     unsupported = (
         "--slice (multi-city or open-jaw)"
-        if slices
+        if slices and backend != BACKEND_MATRIX
         else "Google Flights"
         if resolved != BACKEND_MATRIX
         else "multi-cabin"
         if cabins > 1
-        else "multi-leg or round-trip"
-        if len(legs) != 1
         else None
     )
     if unsupported is not None:
@@ -12672,8 +12670,8 @@ def search(  # noqa: PLR0912, PLR0915 — one branch per flag that refuses or re
             "--dry-run",
             help=(
                 "Print the resolved Matrix query (backend, endpoint, wire body) and "
-                "exit without sending it. A one-slice Matrix search only; "
-                "--format table or json."
+                "exit without sending it. A one-cabin Matrix search only, and --slice "
+                "needs --backend matrix; --format table or json."
             ),
             rich_help_panel=_GROUP_OUTPUT,
         ),
