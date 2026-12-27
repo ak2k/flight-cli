@@ -200,7 +200,9 @@ overlays award availability onto each cash itinerary it returns — on **both**
 backends. Each row shows the airline-native miles cost, taxes, the banks whose
 points transfer to that program, cents-per-mile valuation, and a stops marker
 so a nonstop award is distinguishable from a connection at a glance.
-Round-trips render one table per leg.
+Round-trips render one table per leg. The cents-per-mile valuation is for a
+one-way fare. A round-trip or multi-city row prints none, because its fare
+covers more than the leg.
 
 Award data comes from a provider registry behind a common `AwardProvider`
 interface. Two providers ship today:
