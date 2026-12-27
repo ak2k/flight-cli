@@ -115,6 +115,7 @@ from ._gf_errors import (
     GfThrottledError,
     GfTransportError,
     GfUpstreamStatusError,
+    query_failed,
 )
 from .fli_bridge import fli_airline, fli_airports
 from .links import build_search_tfs, google_flights_search_page_url
@@ -3372,8 +3373,8 @@ def _with_separate_tickets(
 
     The page is not fetched when pinning stopped on a wall, the network or the
     browser, because it would meet the same one, nor when the search has no room
-    left for it (`tab_room`). A refusal of this page leaves
-    `answer` as it is and says why on `separate_failed`.
+    left for it (`tab_room`). A refusal of this page, or any other error reading
+    it, leaves `answer` as it is and says why on `separate_failed`.
 
     The page's unread rows are added to `answer`'s, as its filtered marked rows
     are to its dropped ones: a flight on one of them is on Google's board."""
@@ -3414,9 +3415,11 @@ def _with_separate_tickets(
         page = _with_board_currency(
             _one_call_laddered(filters, transport, currency=currency, cheapest=True), currency
         )
-    except GfBackendError as e:
+    except Exception as e:  # noqa: BLE001 — the tab is an extra read; the board stands
+        # The page's own board was read, so no error here costs it.
+        failed = e if isinstance(e, GfBackendError) else query_failed(e)
         unparsed = e.unread if isinstance(e, _PageUnreadError) else 0
-        return with_notes(answer, failed=e, unread=unparsed)
+        return with_notes(answer, failed=failed, unread=unparsed)
     listed = [
         replace(m, top_flight=False) for r in page if (m := _marked_listing(r, fits)) is not None
     ]

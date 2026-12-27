@@ -25,6 +25,18 @@ class GfBackendError(Exception):
     tell the user which wall they hit."""
 
 
+def query_failed(e: Exception) -> GfBackendError:
+    """Untyped `e` as a refusal, which `cli._unread_reason` words by its cause."""
+    failure = GfBackendError(str(e) or type(e).__name__)
+    failure.__cause__ = e
+    return failure
+
+
+def untyped_cause(e: GfBackendError) -> BaseException | None:
+    """The error `query_failed` typed as `e`, or None for a refusal of Google's."""
+    return e.__cause__ if type(e) is GfBackendError else None
+
+
 class GfThrottledError(GfBackendError):
     """Google Flights rate-limited the request (a `/sorry/` interstitial or 429).
 

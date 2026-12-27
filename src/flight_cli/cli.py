@@ -102,6 +102,8 @@ from ._gf_errors import (
     GfThrottledError,
     GfTransportError,
     GfUpstreamStatusError,
+    query_failed,
+    untyped_cause,
 )
 from ._metro import (
     GF_PAIR_WORKERS,
@@ -6824,22 +6826,18 @@ class _PageAsk:
             return
         if self.failed:
             first = self.failed[min(self.failed)]
-            raise first if (cause := _untyped_cause(first)) is None else cause
+            raise first if (cause := untyped_cause(first)) is None else cause
         if self.unasked and self.stop is not None:
             raise self.stop
 
 
-def _untyped_cause(e: GfBackendError) -> BaseException | None:
-    """The error `_query_failed` typed as `e`, or None for a refusal of Google's."""
-    return e.__cause__ if type(e) is GfBackendError else None
-
-
-def _missing_because(asked: _PageAsk, e: GfBackendError) -> str:
-    """Why the page that met `e` is missing, with no full stop."""
-    if _untyped_cause(e) is not None:
+def _unread_reason(e: GfBackendError, gf_mode: GfTransportMode, *, bags: bool) -> str:
+    """Why the page or tab that met `e` was not read, with no full stop."""
+    if untyped_cause(e) is not None:
         return f"the query failed: {_safe_text(e)}"
-    rung = _rung_reached(asked.gf_mode)
-    return _gf_refusal(e, transport=rung, bags=asked.bags).note.removesuffix(".")
+    rung = _rung_reached(gf_mode)
+    # `removesuffix`: a browser refusal's note ends in its remedy's full stop.
+    return _gf_refusal(e, transport=rung, bags=bags).note.removesuffix(".")
 
 
 def _report_pages(asked: _PageAsk) -> None:
@@ -6854,7 +6852,7 @@ def _report_pages(asked: _PageAsk) -> None:
             skipped, pins = asked.short[i]
             count = f"; {skipped:d} of {pins:d} return boards skipped"
         if e is not None:
-            why = _missing_because(asked, e)
+            why = _unread_reason(e, asked.gf_mode, bags=asked.bags)
         elif i in asked.answered:
             why = (
                 f"its returns were not asked after page {(asked.stopped_at or 0) + 1:d} "
@@ -6868,8 +6866,7 @@ def _report_pages(asked: _PageAsk) -> None:
             f"is {state}: {why}{_safe_text(count)}.[/]"
         )
     for i, e in sorted(asked.displaced.items()):
-        rung = _rung_reached(asked.gf_mode)
-        why = _gf_refusal(e, transport=rung, bags=asked.bags).note.removesuffix(".")
+        why = _unread_reason(e, asked.gf_mode, bags=asked.bags)
         out = asked.pages[i][0]
         err.print(
             f"[dim]Google Flights page {i + 1:d} of {n:d} "
@@ -7251,13 +7248,6 @@ def _on_threads(
     return None if started else refused
 
 
-def _query_failed(e: Exception) -> GfBackendError:
-    """Untyped `e` as a page's refusal, which `_missing_because` words by its cause."""
-    failure = GfBackendError(str(e) or type(e).__name__)
-    failure.__cause__ = e
-    return failure
-
-
 def _further_board(
     page: tuple[Leg, ...],
     opts: SearchOptions,
@@ -7274,7 +7264,7 @@ def _further_board(
     except (GfBackendError, typer.Exit, typer.Abort):
         raise
     except Exception as e:
-        raise _query_failed(e) from e
+        raise query_failed(e) from e
 
 
 def _ask_pairs(
@@ -7311,7 +7301,7 @@ def _ask_pairs(
             cancelled=cancelled,
         )
         if refused is not None:
-            asked.failed.update(dict.fromkeys(left, _query_failed(refused)))
+            asked.failed.update(dict.fromkeys(left, query_failed(refused)))
         left = []
         # Not `asked.stop`: a page in flight at the throttle can meet a stop of
         # its own after it.
@@ -7332,7 +7322,7 @@ def _report_pairs(asked: _PageAsk) -> None:
         if e is None:
             why = "not asked after another page stopped the search"
         else:
-            why = _missing_because(asked, e)
+            why = _unread_reason(e, asked.gf_mode, bags=asked.bags)
         leg = asked.pages[i][0]
         missing.setdefault(why, []).append(f"{leg.origins[0]}→{leg.destinations[0]}")
     for why, pairs in missing.items():
@@ -7999,9 +7989,7 @@ def _note_separate_tickets(
     unread: GfBackendError | None = getattr(results, "separate_failed", None)
     if unread is not None:
         _envelope.narrow(of="gflight")
-        # `removesuffix`: a browser refusal's note ends in its remedy's full stop.
-        rung = _rung_reached(gf_mode)
-        note = _gf_refusal(unread, transport=rung, bags=bags).note.removesuffix(".")
+        note = _unread_reason(unread, gf_mode, bags=bags)
         if cabin is None:
             err.print(f"[dim]Itineraries on separate tickets not read: {note}.[/]")
         else:
