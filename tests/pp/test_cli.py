@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -361,3 +362,64 @@ def test_non_usd_tax_is_labelled_and_suppresses_cpm() -> None:
     assert "180 EUR" in cell
     assert "$" not in cell
     assert "¢/mi" not in cell
+
+
+def test_a_fare_for_several_slices_gives_an_award_no_cents_per_mile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fare buys every slice and the miles buy one, so their ratio values
+    neither. The rows keep their order, and the dearer of two that share a leg
+    still drops."""
+    import io
+
+    from rich.console import Console
+
+    import flight_cli.pp.cli as pp_cli
+
+    def _fare(price: str, *flights: str) -> MatchedFare:
+        slices = [
+            Slice(
+                flights=[flight],
+                departure=f"2026-08-{15 + 7 * i}T18:00:00",
+                origin=SliceEndpoint(code="LHR" if i else "JFK"),
+                destination=SliceEndpoint(code="JFK" if i else "LHR"),
+            )
+            for i, flight in enumerate(flights)
+        ]
+        it = Itinerary(displayTotal=price, itinerary=ItineraryDetails(slices=slices, carriers=[]))
+        return MatchedFare(itinerary=it, awards=[_ra("American", 30000, 0.0)])
+
+    def _rows(matches: list[MatchedFare], slice_index: int) -> list[str]:
+        buf = io.StringIO()
+        monkeypatch.setattr(pp_cli, "console", Console(file=buf, width=200))
+        cash = {id(m.itinerary): {"Economy": 900.0} for m in matches}
+        pp_cli._render_matches(matches, ("Economy",), slice_index=slice_index, cash_per_cabin=cash)
+        return [
+            " ".join(line.replace("│", " ").split())
+            for line in buf.getvalue().splitlines()
+            if "│" in line
+        ]
+
+    round_trips = [
+        _fare("USD900.00", "BA1", "BA2"),
+        _fare("USD950.00", "BA1", "BA4"),
+        _fare("USD990.00", "BA3", "BA2"),
+    ]
+    award = "30.0k American + $0 Chase"
+    assert _rows([_fare("USD900.00", "BA1")], 0) == [f"BA1 nonstop USD900.00 {award}", "3.0¢/mi"]
+    assert _rows(round_trips, 0) == [
+        f"BA1 nonstop USD900.00 {award}",
+        f"BA3 nonstop USD990.00 {award}",
+    ]
+    assert _rows(round_trips, 1) == [
+        f"BA2 nonstop USD900.00 {award}",
+        f"BA4 nonstop USD950.00 {award}",
+    ]
+
+
+def test_the_readme_says_a_fare_for_several_slices_gets_no_cents_per_mile() -> None:
+    readme = " ".join((Path(__file__).resolve().parents[2] / "README.md").read_text().split())
+    assert (
+        "The cents-per-mile valuation is for a one-way fare. A round-trip or multi-city row "
+        "prints none, because its fare covers more than the leg."
+    ) in readme
