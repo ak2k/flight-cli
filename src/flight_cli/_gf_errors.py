@@ -22,7 +22,27 @@ class GfBackendError(Exception):
     """Google Flights declined to serve the request.
 
     Catch this at a fallback seam to degrade to Matrix; catch a subclass to
-    tell the user which wall they hit."""
+    tell the user which wall they hit.
+
+    `separate_failed` is why the search it ended did not read its Cheapest tab
+    either: with no board served, `Board.separate_failed` cannot say it. `unread`
+    counts the rows Google served that search and it could not read, past those on
+    its outbound board, for the `Board.unread` of a caller that goes on without it."""
+
+    separate_failed: GfBackendError | None = None
+    unread: int = 0
+
+
+def query_failed(e: Exception) -> GfBackendError:
+    """Untyped `e` as a refusal, which `cli._unread_reason` words by its cause."""
+    failure = GfBackendError(str(e) or type(e).__name__)
+    failure.__cause__ = e
+    return failure
+
+
+def untyped_cause(e: GfBackendError) -> BaseException | None:
+    """The error `query_failed` typed as `e`, or None for a refusal of Google's."""
+    return e.__cause__ if type(e) is GfBackendError else None
 
 
 class GfThrottledError(GfBackendError):

@@ -102,6 +102,8 @@ from ._gf_errors import (
     GfThrottledError,
     GfTransportError,
     GfUpstreamStatusError,
+    query_failed,
+    untyped_cause,
 )
 from ._metro import (
     GF_PAIR_WORKERS,
@@ -6499,17 +6501,17 @@ def _gflight_results(
         return merged
     # Only a multi-cabin round trip, or a round trip asked as several pages,
     # sets `first` or `prefer`, only a search whose renderer marks a
-    # separate-ticket row `separate_tickets`, and only a `+CABIN` search `fits`,
-    # so every other search makes the one call to `search_with_ids` a single
-    # search makes.
+    # separate-ticket row `separate_tickets` and `stop_drops`, and only a `+CABIN`
+    # search `fits`, so every other search makes the one call to
+    # `search_with_ids` a single search makes.
     handed: dict[str, Any] = {}
     if first is not None:
         handed["first"] = first
     if prefer:
         handed["prefer"] = prefer
-    if separate_tickets != "off":
-        handed["separate_tickets"] = separate_tickets
     with _gflight_query(legs, opts, gf_mode, gf_headed) as query:
+        if separate_tickets != "off":
+            handed.update(separate_tickets=separate_tickets, stop_drops=query.stop_drops)
         if query.fits is not None:
             handed["fits"] = query.fits
         served = search_with_ids(
@@ -6723,12 +6725,13 @@ class _PageAsk:
     the asking as a raised one does. So does one a page's Cheapest tab met: the
     page answered, so no page line names it, and the tab's line says why, ahead of
     an earlier page's refused tab. Every other page's refused tab that no line
-    names gets a line of its own. A round trip asks every page's outbounds
-    before any page's returns, so a page that answered its outbounds before the
-    stop is named for the returns it did not get. A page whose pin loop stopped
-    after serving is named `short`, not `missing`, since its rows are on the
-    board, and its line counts the return boards its pin loop skipped, as the
-    log line does."""
+    names gets a line of its own. A page whose every return was refused has a page
+    line for that refusal, and its tab's failure counts as an answered page's. A
+    round trip asks every page's outbounds before any page's returns, so a page that
+    answered its outbounds before the stop is named for the returns it did not get.
+    A page whose pin loop stopped after serving is named `short`, not `missing`,
+    since its rows are on the board, and its line counts the return boards its pin
+    loop skipped, as the log line does."""
 
     def __init__(
         self, pages: list[tuple[Leg, ...]], *, gf_mode: GfTransportMode, bags: bool
@@ -6743,6 +6746,8 @@ class _PageAsk:
         self.short: dict[int, tuple[int, int]] = {}
         self.stopped_at: int | None = None
         self.stop: GfBackendError | None = None
+        # The Cheapest tabs of failed pages that failed too.
+        self.tabs: dict[int, GfBackendError] = {}
         # A page's refused Cheapest tab that neither the tab line nor a page line names.
         self.displaced: dict[int, GfBackendError] = {}
 
@@ -6758,11 +6763,18 @@ class _PageAsk:
             self.failed[i] = e
         except GfBackendError as e:
             self.failed[i] = e
+            # Taken off `e`: a line of this search says it, so `e`, raised where no
+            # page is served, does not say it again.
+            tab, e.separate_failed = e.separate_failed, None
+            if tab is not None:
+                self.tabs[i] = tab
+            if isinstance(tab, _GF_STOPS):
+                self._stopped(i, tab)
         else:
             self.answered.add(i)
             # `getattr`: the answer is a Board, an outbound or a stand-in list.
             held: GfBackendError | None = getattr(answer, "stopped", None)
-            tab: GfBackendError | None = getattr(answer, "separate_failed", None)
+            tab = getattr(answer, "separate_failed", None)
             if held is not None:
                 self._stopped(i, held)
                 self.failed[i] = held
@@ -6787,17 +6799,23 @@ class _PageAsk:
         self.stopped_at = self.stop = None
         return sorted(again)
 
-    def tab_refusal(self, tabs: dict[int, GfBackendError]) -> GfBackendError | None:
-        """The refusal the one tab line says, of the pages' refused tabs `tabs`:
-        the first page's, but a stop no page line names goes ahead of it. Every
-        other page's refusal that no line names is `displaced` onto a line of
-        its own."""
+    def tab_refusal(
+        self, tabs: dict[int, GfBackendError], rows: list[Any]
+    ) -> GfBackendError | None:
+        """The refusal the one tab line says, of the pages' refused tabs, those of
+        the answered pages in `tabs`: the first page's, but a stop no page line
+        names goes ahead of it. Every other page's refusal that no line names is
+        `displaced` onto a line of its own. So is the first page's where the merge
+        holds no `rows` and `raise_if_empty` ends the search: no tab line follows."""
+        tabs = {**self.tabs, **tabs}
         if not tabs:
             return None
         first = min(tabs)
         stop = self.stop
         said = tabs[first]
-        if (
+        if not rows and (ending := self._ending()) is not None:
+            said = ending
+        elif (
             stop is not None
             and tabs[first] is not stop
             and stop not in self.failed.values()
@@ -6820,26 +6838,25 @@ class _PageAsk:
         empty board beside a page that never answered would read as a route
         with no flights, and a refusal is handed to Matrix or exits with its
         reason where that would not."""
-        if rows:
+        if rows or (e := self._ending()) is None:
             return
+        raise e if (cause := untyped_cause(e)) is None else cause
+
+    def _ending(self) -> GfBackendError | None:
+        """The failure that ends a search none of whose pages served a row, or None
+        where every page answered."""
         if self.failed:
-            first = self.failed[min(self.failed)]
-            raise first if (cause := _untyped_cause(first)) is None else cause
-        if self.unasked and self.stop is not None:
-            raise self.stop
+            return self.failed[min(self.failed)]
+        return self.stop if self.unasked else None
 
 
-def _untyped_cause(e: GfBackendError) -> BaseException | None:
-    """The error `_query_failed` typed as `e`, or None for a refusal of Google's."""
-    return e.__cause__ if type(e) is GfBackendError else None
-
-
-def _missing_because(asked: _PageAsk, e: GfBackendError) -> str:
-    """Why the page that met `e` is missing, with no full stop."""
-    if _untyped_cause(e) is not None:
-        return f"the query failed: {_safe_text(e)}"
-    rung = _rung_reached(asked.gf_mode)
-    return _gf_refusal(e, transport=rung, bags=asked.bags).note.removesuffix(".")
+def _unread_reason(e: GfBackendError, gf_mode: GfTransportMode, *, bags: bool) -> str:
+    """Why the page or tab that met `e` was not read, with no full stop."""
+    if untyped_cause(e) is not None:
+        return f"the query failed: {_safe_text(e)}".removesuffix(".")
+    rung = _rung_reached(gf_mode)
+    # `removesuffix`: a browser refusal's note ends in its remedy's full stop.
+    return _gf_refusal(e, transport=rung, bags=bags).note.removesuffix(".")
 
 
 def _report_pages(asked: _PageAsk) -> None:
@@ -6854,7 +6871,7 @@ def _report_pages(asked: _PageAsk) -> None:
             skipped, pins = asked.short[i]
             count = f"; {skipped:d} of {pins:d} return boards skipped"
         if e is not None:
-            why = _missing_because(asked, e)
+            why = _unread_reason(e, asked.gf_mode, bags=asked.bags)
         elif i in asked.answered:
             why = (
                 f"its returns were not asked after page {(asked.stopped_at or 0) + 1:d} "
@@ -6868,8 +6885,7 @@ def _report_pages(asked: _PageAsk) -> None:
             f"is {state}: {why}{_safe_text(count)}.[/]"
         )
     for i, e in sorted(asked.displaced.items()):
-        rung = _rung_reached(asked.gf_mode)
-        why = _gf_refusal(e, transport=rung, bags=asked.bags).note.removesuffix(".")
+        why = _unread_reason(e, asked.gf_mode, bags=asked.bags)
         out = asked.pages[i][0]
         err.print(
             f"[dim]Google Flights page {i + 1:d} of {n:d} "
@@ -7019,7 +7035,6 @@ def _gflight_pages(  # noqa: PLR0915 — one pass over the pages, an arm per way
     from ._gflight_ids import (  # noqa: PLC0415 — fli, ~95 ms
         Board,
         _kept_insight,  # pyright: ignore[reportPrivateUsage] — a page's insight past its filter
-        _PageUnreadError,  # pyright: ignore[reportPrivateUsage] — the refusal that counts rows
         lowest_caps,
     )
 
@@ -7115,12 +7130,11 @@ def _gflight_pages(  # noqa: PLR0915 — one pass over the pages, an arm per way
                     if board.separate_failed is not None:
                         tabs_failed[i] = board.separate_failed
                     _add_stop_drops(stop_drops, board.stop_drops)
-    # Google served the rows of a page none of whose rows parsed, so a flight
-    # on one of them is on its board though the page is missing.
-    unread += sum(e.unread for e in asked.failed.values() if isinstance(e, _PageUnreadError))
-    separate_failed = asked.tab_refusal(tabs_failed)
-    asked.report()
+    # A flight on a row a missing page left unread is on Google's board.
+    unread += sum(e.unread for e in asked.failed.values())
     rows = _merged_boards(boards, currency=opts.currency or "USD")
+    separate_failed = asked.tab_refusal(tabs_failed, rows)
+    asked.report()
     asked.raise_if_empty(rows)
     if rows and len(pages[0]) >= _ROUND_TRIP_LEGS:
         err.print(
@@ -7158,14 +7172,11 @@ class _PageTotals(NamedTuple):
 
 def _page_totals(boards: Sequence[Board[Any]], asked: _PageAsk) -> _PageTotals:
     from ._gf_postfilter import StopDrops  # noqa: PLC0415 — GF-only
-    from ._gflight_ids import (  # noqa: PLC0415 — fli, ~95 ms
-        _PageUnreadError,  # pyright: ignore[reportPrivateUsage] — the refusal that counts rows
-    )
 
     drops = StopDrops()
     for board in boards:
         _add_stop_drops(drops, board.stop_drops)
-    refused = (e.unread for e in asked.failed.values() if isinstance(e, _PageUnreadError))
+    refused = (e.unread for e in asked.failed.values())
     return _PageTotals(
         sum(b.dropped for b in boards), sum(b.unread for b in boards) + sum(refused), drops
     )
@@ -7251,13 +7262,6 @@ def _on_threads(
     return None if started else refused
 
 
-def _query_failed(e: Exception) -> GfBackendError:
-    """Untyped `e` as a page's refusal, which `_missing_because` words by its cause."""
-    failure = GfBackendError(str(e) or type(e).__name__)
-    failure.__cause__ = e
-    return failure
-
-
 def _further_board(
     page: tuple[Leg, ...],
     opts: SearchOptions,
@@ -7274,7 +7278,7 @@ def _further_board(
     except (GfBackendError, typer.Exit, typer.Abort):
         raise
     except Exception as e:
-        raise _query_failed(e) from e
+        raise query_failed(e) from e
 
 
 def _ask_pairs(
@@ -7311,7 +7315,7 @@ def _ask_pairs(
             cancelled=cancelled,
         )
         if refused is not None:
-            asked.failed.update(dict.fromkeys(left, _query_failed(refused)))
+            asked.failed.update(dict.fromkeys(left, query_failed(refused)))
         left = []
         # Not `asked.stop`: a page in flight at the throttle can meet a stop of
         # its own after it.
@@ -7332,7 +7336,7 @@ def _report_pairs(asked: _PageAsk) -> None:
         if e is None:
             why = "not asked after another page stopped the search"
         else:
-            why = _missing_because(asked, e)
+            why = _unread_reason(e, asked.gf_mode, bags=asked.bags)
         leg = asked.pages[i][0]
         missing.setdefault(why, []).append(f"{leg.origins[0]}→{leg.destinations[0]}")
     for why, pairs in missing.items():
@@ -7464,13 +7468,13 @@ def _gflight_search(
         else:
             split.unasked.update(range(len(pairs)))
     boards = list(combined.values())
+    unmarked = [Board([_without_top_marks(r) for r in b]) for b in paired]
+    rows = _merged_boards([*boards, *unmarked], currency=opts.currency or "USD")
     separate_failed = whole.tab_refusal(
-        _tabs_unread(combined, pages=len(whole.pages), sellers=sellers)
+        _tabs_unread(combined, pages=len(whole.pages), sellers=sellers), rows
     )
     whole.report()
     _report_pairs(split)
-    unmarked = [Board([_without_top_marks(r) for r in b]) for b in paired]
-    rows = _merged_boards([*boards, *unmarked], currency=opts.currency or "USD")
     if whole.failed or whole.unasked:
         whole.raise_if_empty(rows)
     totals = _page_totals(boards, whole)
@@ -7987,7 +7991,8 @@ def _note_separate_tickets(
     cabin: Cabin | None = None,
 ) -> None:
     """Say on stderr why the Cheapest tab went unread, or how many of its
-    separate-ticket itineraries `--no-separate-tickets` hid. `unchecked` is the
+    separate-ticket itineraries `--no-separate-tickets` hid. `results` is the
+    board, or the refusal that ended the search. `unchecked` is the
     return check (`_return_checks_google_skips`) it was left unread for, and
     `cabin` the cabin whose tab it was, on a multi-cabin search.
 
@@ -7999,9 +8004,7 @@ def _note_separate_tickets(
     unread: GfBackendError | None = getattr(results, "separate_failed", None)
     if unread is not None:
         _envelope.narrow(of="gflight")
-        # `removesuffix`: a browser refusal's note ends in its remedy's full stop.
-        rung = _rung_reached(gf_mode)
-        note = _gf_refusal(unread, transport=rung, bags=bags).note.removesuffix(".")
+        note = _unread_reason(unread, gf_mode, bags=bags)
         if cabin is None:
             err.print(f"[dim]Itineraries on separate tickets not read: {note}.[/]")
         else:
@@ -8610,6 +8613,7 @@ def _run_gflight_path(  # noqa: PLR0911, PLR0912, PLR0915 — every outcome of o
                 sellers=sellers,
             )
     except GfBackendError as e:
+        _note_separate_tickets(e, gf_mode=gf_mode, bags=opts.bags is not None)
         refusal = _gf_refusal(e, transport=_rung_reached(gf_mode), bags=opts.bags is not None)
         if hand_off_failure:
             # `removesuffix`, because a browser refusal's note already ends in
@@ -9793,7 +9797,7 @@ def _run_enriched_path(  # noqa: PLR0912, PLR0915 — one weave's outcome arms, 
             _note_row_cap(gf, requested)
             _note_combined_pairs(gf)
         _note_separate_tickets(
-            gf,
+            state.get("gf_err", gf),
             gf_mode=gf_mode,
             bags=opts.bags is not None,
             # A failed query is reported on its own, and its note says why
@@ -10422,6 +10426,7 @@ def _gflight_cabins_in_series(
         note = refusal.note.removesuffix(".")
         tail = f" {refusal.remedy}" if refusal.remedy else ""
         err.print(f"[yellow]Google Flights {cab.value}: {note}.{tail}[/]")
+        _note_separate_tickets(e, gf_mode=TRANSPORT_BROWSER, bags=opts.bags is not None, cabin=cab)
 
     def serve_cabin[T](cab: Cabin, call: Callable[[], T], *, served: bool) -> T | None:
         """`call`'s answer, or None once why this cabin's column is missing has
@@ -10551,6 +10556,8 @@ def _run_gflight_multi(
             ).remedy
             tail = f" {remedy}" if remedy else ""
             err.print(f"[yellow]Google Flights {cab.value}: {refusal.note}.{tail}[/]")
+            bags = opts.bags is not None
+            _note_separate_tickets(e, gf_mode=TRANSPORT_HTTP, bags=bags, cabin=cab)
         except (typer.Exit, typer.Abort):  # an orderly exit is not a failure
             # `typer.Exit` subclasses `RuntimeError` on the installed click, so
             # the arm below would swallow the stop and print the exit CODE as
