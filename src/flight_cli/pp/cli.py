@@ -823,6 +823,16 @@ def _basic_economy_award_for_cabin(
     return best
 
 
+def _fmt_tax(tax: float, currency: str) -> str:
+    """A tax in the currency it is charged in; "" is USD.
+
+    Formatting a EUR amount as "$" both misstates it and invites the reader to add
+    it to a USD fare. The currency is remote text and comes back unwrapped: each
+    caller wraps the whole result in `_safe_text`, so it is escaped once.
+    """
+    return f"${tax:.0f}" if currency in ("", "USD") else f"{tax:.0f} {currency}"
+
+
 def _fmt_award_cell(
     award_flights: list[AwardFlight],
     want_cabin: str,
@@ -847,10 +857,7 @@ def _fmt_award_cell(
     if best is None:
         return "—"
     miles, tax, program, _banks, tax_ccy, seats = best
-    # Print the tax in the currency it is actually denominated in. Formatting a
-    # EUR amount as "$" both misstates it and invites the reader to add it to a
-    # USD fare.
-    tax_str = f"${tax:.0f}" if tax_ccy in ("", "USD") else f"{tax:.0f} {_safe_text(tax_ccy)}"
+    tax_str = _safe_text(_fmt_tax(tax, tax_ccy))
     # An award with fewer seats than the party cannot be booked for it. The
     # provider reports this; we were discarding it, so a 1-seat fare rendered
     # as available for a party of four. `None` means "not reported" (PointsPath
@@ -1005,6 +1012,10 @@ def _render_matches(
         cash_str = m.itinerary.price or "—"
         empty: Mapping[str, float] = {}
         per_cabin_cash = cash_per_cabin.get(id(m.itinerary), empty) if cash_per_cabin else empty
+        # The fare buys every slice and an award's miles buy one, so only a
+        # one-slice itinerary has a value to print.
+        if len(itn.slices) != 1:
+            per_cabin_cash = empty
 
         cells = [_safe_text(flight)]
         if show_route:
@@ -1029,8 +1040,9 @@ def _render_pp_only(awards: list[AwardFlight]) -> None:
     """One leg's provider-merged awards as a flat table. Multi-provider
     today is degenerate (PP only); the table just shows `provider | program`
     so when seats.aero lands the surface doesn't need to change."""
-    # (source, program, flight, route, num_connections, departs, cabin, miles, tax, funded)
-    rows: list[tuple[str, str, str, str, int, str, str, int, float, str]] = []
+    # (source, program, flight, route, num_connections, departs, cabin, miles, tax,
+    #  tax currency, funded)
+    rows: list[tuple[str, str, str, str, int, str, str, int, float, str, str]] = []
     for af in awards:
         for c in af.cabins:
             if c.miles <= 0:
@@ -1046,6 +1058,7 @@ def _render_pp_only(awards: list[AwardFlight]) -> None:
                     c.cabin,
                     c.miles,
                     c.tax_usd,
+                    c.tax_currency,
                     ", ".join(af.funding_banks),
                 ),
             )
@@ -1075,8 +1088,8 @@ def _render_pp_only(awards: list[AwardFlight]) -> None:
             _safe_text(_fmt_iso_compact(r[5])),
             _safe_text(r[6]),
             _safe_text(_fmt_miles(r[7])),
-            f"${r[8]:.0f}",
-            _safe_text(r[9]),
+            _safe_text(_fmt_tax(r[8], r[9])),
+            _safe_text(r[10]),
         )
     console.print(t)
 
