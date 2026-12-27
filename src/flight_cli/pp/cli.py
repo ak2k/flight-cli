@@ -912,10 +912,11 @@ def _fmt_funding(award_flights: list[AwardFlight], cabins: tuple[str, ...] = ())
     return ", ".join(banks) if banks else ""
 
 
-def _leg_row_key(m: MatchedFare, slice_index: int) -> tuple[str, str, str, str] | None:
-    """First flight, departure date and airports of the slice. The airports
-    count because a set search's rows can share a first flight and end at
-    different airports, each with its own award."""
+def _leg_row_key(m: MatchedFare, slice_index: int) -> tuple[tuple[str, ...], str, str, str] | None:
+    """Flights, departure date and airports of the slice. Every flight counts
+    because two connections can share a first flight and then part, each with
+    its own fare and award; the airports count because a set search's rows leave
+    from or arrive at different ones."""
     itn = m.itinerary.itinerary
     if not itn or len(itn.slices) <= slice_index:
         return None
@@ -923,7 +924,7 @@ def _leg_row_key(m: MatchedFare, slice_index: int) -> tuple[str, str, str, str] 
     if not s.flights or not s.departure:
         return None
     return (
-        s.flights[0].upper().replace(" ", ""),
+        tuple(f.upper().replace(" ", "") for f in s.flights),
         s.departure[:10],
         ((s.origin.code if s.origin else None) or "").upper(),
         ((s.destination.code if s.destination else None) or "").upper(),
@@ -932,10 +933,10 @@ def _leg_row_key(m: MatchedFare, slice_index: int) -> tuple[str, str, str, str] 
 
 def _dedupe_per_leg(matches: list[MatchedFare], slice_index: int = 0) -> list[MatchedFare]:
     """Matrix returns the cross-product of outbound x return itineraries, so
-    the same leg-flight surfaces in many rows. Collapse to one row per
+    the same leg's flights surface in many rows. Collapse to one row per
     `_leg_row_key`, keeping the row with cheapest cash.
     """
-    best: dict[tuple[str, str, str, str], MatchedFare] = {}
+    best: dict[tuple[tuple[str, ...], str, str, str], MatchedFare] = {}
     for m in matches:
         key = _leg_row_key(m, slice_index)
         if key is None:
@@ -945,7 +946,7 @@ def _dedupe_per_leg(matches: list[MatchedFare], slice_index: int = 0) -> list[Ma
         if existing is None or (_parse_cash(existing.itinerary.price) or float("inf")) > cash:
             best[key] = m
     # Preserve original order (cheapest cash first, since `solutions` is sorted).
-    seen: set[tuple[str, str, str, str]] = set()
+    seen: set[tuple[tuple[str, ...], str, str, str]] = set()
     out: list[MatchedFare] = []
     for m in matches:
         key = _leg_row_key(m, slice_index)
