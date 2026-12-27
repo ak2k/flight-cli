@@ -3341,6 +3341,7 @@ def search_with_ids(  # noqa: PLR0915 — one arm per way a pin ends, each accou
         empty=empty,
         lost=lost,
         browser=transport.mode == TRANSPORT_BROWSER or escalated(),
+        tab=answer.separate_failed,
     )
     return answer
 
@@ -3483,6 +3484,7 @@ def _report_pin_outcome(
     empty: int = 0,
     lost: Sequence[str] = (),
     browser: bool = False,
+    tab: GfBackendError | None = None,
 ) -> None:
     """Account for what the pin loop met: a counted warning, or a raise.
 
@@ -3493,6 +3495,7 @@ def _report_pin_outcome(
     before any raise: a count says the table is short, and only the names say
     which outbounds a user can look up elsewhere. `browser` is whether the stop
     was met on the browser rung, which words a throttle as `cli._gf_refusal` does.
+    `tab` is why the Cheapest tab went unread, which a refusal raised here carries.
 
     Raising is for the case where nothing at all was served — then the refusal
     IS the outcome, and swallowing it reports a round trip with no return legs
@@ -3567,6 +3570,7 @@ def _report_pin_outcome(
         # matters because `cli._gf_refusal` words each kind differently: a 503
         # arriving last speaks for boards that stopped parsing. Ranking the
         # kinds is the alternative, and it needs a rule this loop does not have.
+        refused[-1].separate_failed = tab
         raise refused[-1]
 
 

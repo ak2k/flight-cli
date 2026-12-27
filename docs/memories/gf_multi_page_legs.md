@@ -133,6 +133,9 @@ One met by a page's Cheapest tab stops it too: that page's board answered, so
 no page line names it, and the separate-ticket line says why. Any error in a
 tab leaves the page's board as it was. An untyped one costs that tab alone: the
 next page is still asked, and the tab's line says `the query failed: <error>`. A
+page whose return boards were all refused is raised as that refusal, which
+carries its tab's failure (`GfBackendError.separate_failed`): the failure is
+said, and stops the search, as an answered page's does. A
 round trip asks every page's outbounds before any page's returns, so a page
 whose outbounds answered before the stop is named `its returns were not asked
 after page N stopped the search`, and no GET follows a throttle.

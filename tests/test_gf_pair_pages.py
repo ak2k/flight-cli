@@ -36,6 +36,9 @@ from test_envelope import _envelope_of
 from test_gf_chunked_search import (
     _DEP,
     _EAST,
+    _EX6_FROM,
+    _EX6_PAGES,
+    _EX6_TO,
     Page,
     _codes,
     _flat,
@@ -1173,3 +1176,66 @@ def test_an_untyped_reason_that_ends_in_a_full_stop_is_said_with_one(
     result = _search(monkeypatch, google, "JFK", "LAX", *_ENVELOPE)
     assert result.exit_code == 0, result.output
     assert _flat(result.stderr).endswith(f"not read: the query failed: {error}"), result.stderr
+
+
+def _returns_refused(pairs: list[tuple[str, str]], *pages: Page, tab: Exception) -> _Google:
+    """A Google that refuses every return board of `pages` with a 503, and breaks
+    their Cheapest tabs with `tab`."""
+
+    def refuse(page: Page) -> Exception | None:
+        pinned = google.calls[-1][1] is not None
+        return GfUpstreamStatusError(503) if pinned and page in pages else None
+
+    google = _Google(
+        pairs, refuse=refuse, refuse_cheapest=lambda page: tab if page in pages else None
+    )
+    return google
+
+
+@pytest.mark.parametrize("stops", [True, False], ids=["throttled", "untyped"])
+def test_a_tab_that_fails_after_its_pages_returns_were_refused_is_acted_on(
+    monkeypatch: pytest.MonkeyPatch, stops: bool
+) -> None:
+    """One outbound a page, and page 2 of 4 refuses its one return board."""
+    pairs = [("JFK", "LHR"), ("JFK", "VIE"), ("IAD", "LHR"), ("IAD", "VIE")]
+    tab = GfThrottledError("rate-limited") if stops else TooManyRedirects("too many redirects")
+    google = _returns_refused(pairs, _EX6_PAGES[1], tab=tab)
+    argv = (*_ENVELOPE, "--gf-transport", "http")
+    result = _search(monkeypatch, google, ",".join(_EX6_FROM), ",".join(_EX6_TO), *argv, ret=True)
+    assert result.exit_code == 0, result.output
+    asked = _EX6_PAGES[:2] if stops else _EX6_PAGES
+    assert [p for p, pin in google.calls if pin is not None] == asked
+    assert list(dict.fromkeys(google.cheapest)) == asked
+    said = _flat(result.stderr)
+    assert "is missing: Google Flights returned HTTP 503." in said, said
+    why = "Google Flights rate-limited" if stops else _ODD
+    assert said.count(f"{_TABS_UNREAD} {why}.") == 1, said
+
+
+@pytest.mark.parametrize(
+    ("argv", "lines"),
+    [
+        (_FAST, 1),
+        ((), 1),
+        ((*_FAST, "--cabin", "economy,business"), 2),
+        ((*_FAST, "--cabin", "economy,business", "--gf-transport", "browser"), 2),
+    ],
+    ids=["google", "default", "cabins", "cabins-in-chrome"],
+)
+def test_a_tab_that_breaks_beside_refused_returns_is_said_with_the_refusal(
+    monkeypatch: pytest.MonkeyPatch, argv: tuple[str, ...], lines: int
+) -> None:
+    _matrix_answers(monkeypatch, _answer())
+    google = _returns_refused(
+        [("JFK", "LAX")], _pair("JFK", "LAX"), tab=TooManyRedirects("too many redirects")
+    )
+
+    def browser(filters: Any, *, headed: bool, **kw: Any) -> gfid.Board[gfid.GFlightWithId]:
+        del headed
+        return google(filters, **kw)
+
+    monkeypatch.setattr(gfid, "_one_call_browser", browser)
+    result = _search(monkeypatch, google, "JFK", "LAX", *argv, ret=True)
+    said = _flat(result.output)
+    assert said.lower().count(f"itineraries on separate tickets not read: {_ODD}.") == lines, said
+    assert said.count("Google Flights returned HTTP 503") >= 1, said

@@ -22,7 +22,12 @@ class GfBackendError(Exception):
     """Google Flights declined to serve the request.
 
     Catch this at a fallback seam to degrade to Matrix; catch a subclass to
-    tell the user which wall they hit."""
+    tell the user which wall they hit.
+
+    `separate_failed` is why the search it ended did not read its Cheapest tab
+    either: with no board served, `Board.separate_failed` cannot say it."""
+
+    separate_failed: GfBackendError | None = None
 
 
 def query_failed(e: Exception) -> GfBackendError:
