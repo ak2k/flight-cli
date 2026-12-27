@@ -25,9 +25,12 @@ class GfBackendError(Exception):
     tell the user which wall they hit.
 
     `separate_failed` is why the search it ended did not read its Cheapest tab
-    either: with no board served, `Board.separate_failed` cannot say it."""
+    either: with no board served, `Board.separate_failed` cannot say it. `unread`
+    counts the rows Google served that search and it could not read, past those on
+    its outbound board, for the `Board.unread` of a caller that goes on without it."""
 
     separate_failed: GfBackendError | None = None
+    unread: int = 0
 
 
 def query_failed(e: Exception) -> GfBackendError:

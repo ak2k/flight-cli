@@ -13,7 +13,7 @@ import threading
 import time
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from curl_cffi.requests.exceptions import TooManyRedirects
@@ -52,6 +52,7 @@ from test_gf_chunked_search import (
     _numbers,
     _row,
     _search,
+    _unreadable,
 )
 from test_gf_separate_tickets import _answer, _matrix_answers
 from test_gf_server_error import _STUB
@@ -1334,3 +1335,54 @@ def test_a_tab_fare_listed_in_a_second_cabin_that_cannot_be_read_is_counted_as_u
     result = _search(monkeypatch, google, "JFK", "LAX", *argv)
     assert _matrix_only_reasons(result) == [["google_unread"]]
     assert json.loads(result.stdout)["cross_check"]["google"]["unread"] == 1
+
+
+@pytest.mark.parametrize(
+    ("first", "last", "bad", "unparsed", "returns", "lost"),
+    [
+        (GfUpstreamStatusError(503), GfUpstreamStatusError(503), 1, 2, 3, 3),
+        (GfUpstreamStatusError(503), GfUpstreamStatusError(503), 0, 2, 3, 2),
+        (_unreadable(3), GfUpstreamStatusError(503), 0, 0, 3, 3),
+        (GfUpstreamStatusError(503), _unreadable(3), 1, 0, 3, 4),
+        (_unreadable(3), GfThrottledError("rate-limited"), 0, 0, 1, 3),
+    ],
+    ids=["tab-broke", "tab-read", "first-return", "last-return", "throttled"],
+)
+def test_the_rows_left_unread_on_a_page_whose_returns_were_refused_are_counted_once(
+    monkeypatch: pytest.MonkeyPatch,
+    first: GfBackendError,
+    last: GfBackendError,
+    bad: int,
+    unparsed: int,
+    returns: int,
+    lost: int,
+) -> None:
+    """Page 2 of 4 has two outbounds and is refused both their returns, `first` then
+    `last`, and `lost` rows go unread on those returns and its Cheapest tab: `bad`
+    the filter breaks on and `unparsed` the parser could not read. Each of the 4
+    outbound pages and the `returns` other pages' returns leaves one row unread."""
+    second, bad_id = _EX6_PAGES[1], cast("Any", 99)
+    broken = replace(_marked(_row(960, _DEP, "JFK", "VIE", 50.0)), flight_id=bad_id)
+
+    def refuse(page: Page) -> Exception | None:
+        pin = google.calls[-1][1]
+        return None if pin is None or page != second else first if pin == 1 else last
+
+    google = _Google(
+        [("JFK", "LHR"), ("JFK", "VIE"), ("IAD", "LHR"), ("IAD", "VIE"), ("LGA", "VIE")],
+        refuse=refuse,
+        marked=lambda page: [broken] * bad if page == second else [],
+        unread=1,
+    )
+
+    def call(filters: Any, *, cheapest: bool = False, **kw: Any) -> gfid.Board[gfid.GFlightWithId]:
+        board = google(filters, cheapest=cheapest, **kw)
+        on_second = cheapest and google.cheapest[-1] == second
+        return gfid.Board(board, unread=unparsed) if on_second else board
+
+    argv = (*_ENVELOPE, "--gf-transport", "http", "--extension", "MAXCONNECT 5:00")
+    result = _search(monkeypatch, call, ",".join(_EX6_FROM), ",".join(_EX6_TO), *argv, ret=True)
+    assert result.exit_code == 0, result.output
+    notes = _envelope_of(result)["notes"]
+    rows = f"Google Flights: {4 + returns + lost} economy rows its pages served could not be read"
+    assert any(n.startswith(rows) for n in notes), notes

@@ -161,7 +161,8 @@ alone too, marks it `combined` as well, which narrows the answer and names no ca
 ([gf_browser_rung.md](gf_browser_rung.md)). `unread`, the rows a page served that the parser could not
 read, is summed as `dropped` is, an outbound page that holds no pin included.
 So are the rows of a page missing because none of them parsed: Google served
-them. Where a board is partial and counts unread rows, a Matrix-only row says
+them. So are those that a page whose return boards were refused left unread on
+its returns and its Cheapest tab (`GfBackendError.unread`). Where a board is partial and counts unread rows, a Matrix-only row says
 `google_unread`, not the `not_on_google` the partial board alone leaves, as it
 would on one page: its trip may be one of the unread rows.
 The rows over the stop ceiling are summed as `dropped` is, each counted once,

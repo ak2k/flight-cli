@@ -7035,7 +7035,6 @@ def _gflight_pages(  # noqa: PLR0915 — one pass over the pages, an arm per way
     from ._gflight_ids import (  # noqa: PLC0415 — fli, ~95 ms
         Board,
         _kept_insight,  # pyright: ignore[reportPrivateUsage] — a page's insight past its filter
-        _PageUnreadError,  # pyright: ignore[reportPrivateUsage] — the refusal that counts rows
         lowest_caps,
     )
 
@@ -7131,9 +7130,8 @@ def _gflight_pages(  # noqa: PLR0915 — one pass over the pages, an arm per way
                     if board.separate_failed is not None:
                         tabs_failed[i] = board.separate_failed
                     _add_stop_drops(stop_drops, board.stop_drops)
-    # Google served the rows of a page none of whose rows parsed, so a flight
-    # on one of them is on its board though the page is missing.
-    unread += sum(e.unread for e in asked.failed.values() if isinstance(e, _PageUnreadError))
+    # A flight on a row a missing page left unread is on Google's board.
+    unread += sum(e.unread for e in asked.failed.values())
     rows = _merged_boards(boards, currency=opts.currency or "USD")
     separate_failed = asked.tab_refusal(tabs_failed, rows)
     asked.report()
@@ -7174,14 +7172,11 @@ class _PageTotals(NamedTuple):
 
 def _page_totals(boards: Sequence[Board[Any]], asked: _PageAsk) -> _PageTotals:
     from ._gf_postfilter import StopDrops  # noqa: PLC0415 — GF-only
-    from ._gflight_ids import (  # noqa: PLC0415 — fli, ~95 ms
-        _PageUnreadError,  # pyright: ignore[reportPrivateUsage] — the refusal that counts rows
-    )
 
     drops = StopDrops()
     for board in boards:
         _add_stop_drops(drops, board.stop_drops)
-    refused = (e.unread for e in asked.failed.values() if isinstance(e, _PageUnreadError))
+    refused = (e.unread for e in asked.failed.values())
     return _PageTotals(
         sum(b.dropped for b in boards), sum(b.unread for b in boards) + sum(refused), drops
     )

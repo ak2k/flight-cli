@@ -3267,7 +3267,7 @@ def search_with_ids(  # noqa: PLR0915 — one arm per way a pin ends, each accou
             # GETs, not ten ladders.
             refused.append(e)
             lost.append(_lost_pin(picked, str(e), currency))
-            unread += e.unread if isinstance(e, _PageUnreadError) else 0
+            unread += e.unread
             continue
         if nxt is None:
             empty += 1
@@ -3342,6 +3342,7 @@ def search_with_ids(  # noqa: PLR0915 — one arm per way a pin ends, each accou
         lost=lost,
         browser=transport.mode == TRANSPORT_BROWSER or escalated(),
         tab=answer.separate_failed,
+        unread=answer.unread - first.unread,
     )
     return answer
 
@@ -3494,6 +3495,7 @@ def _report_pin_outcome(
     lost: Sequence[str] = (),
     browser: bool = False,
     tab: GfBackendError | None = None,
+    unread: int = 0,
 ) -> None:
     """Account for what the pin loop met: a counted warning, or a raise.
 
@@ -3504,7 +3506,8 @@ def _report_pin_outcome(
     before any raise: a count says the table is short, and only the names say
     which outbounds a user can look up elsewhere. `browser` is whether the stop
     was met on the browser rung, which words a throttle as `cli._gf_refusal` does.
-    `tab` is why the Cheapest tab went unread, which a refusal raised here carries.
+    `tab` is why the Cheapest tab went unread and `unread` how many rows did, past the
+    outbound page's: an error raised here carries them, since no board does.
 
     Raising is for the case where nothing at all was served — then the refusal
     IS the outcome, and swallowing it reports a round trip with no return legs
@@ -3555,6 +3558,7 @@ def _report_pin_outcome(
         log.warning("%s", line)
     if stopped is not None:
         if not served:
+            stopped.unread = unread
             raise stopped
     elif refused and not served:
         # "Nothing was served", rather than "every pin refused": one pin
@@ -3580,6 +3584,7 @@ def _report_pin_outcome(
         # arriving last speaks for boards that stopped parsing. Ranking the
         # kinds is the alternative, and it needs a rule this loop does not have.
         refused[-1].separate_failed = tab
+        refused[-1].unread = unread
         raise refused[-1]
 
 
