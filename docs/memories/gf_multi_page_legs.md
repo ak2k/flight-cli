@@ -166,7 +166,8 @@ its returns and its Cheapest tab (`GfBackendError.unread`). Where a board is par
 `google_unread`, not the `not_on_google` the partial board alone leaves, as it
 would on one page: its trip may be one of the unread rows.
 The rows over the stop ceiling are summed as `dropped` is, each counted once,
-for the one stderr line the merged board prints. So is `separate_hidden`, and a
+for the one stderr line the merged board prints. A tab the row filter breaks on
+adds none: its marked rows all count as unread. So is `separate_hidden`, and a
 page's marked rows are filtered and counted into `dropped` as on one page.
 `separate_failed` is the first page's, in page order, for the one line that
 says the Cheapest tab went unread; a page holding no pin that the search did

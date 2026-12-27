@@ -3129,6 +3129,7 @@ def search_with_ids(  # noqa: PLR0915 — one arm per way a pin ends, each accou
     prefer: Sequence[ItineraryKey] = (),
     separate_tickets: SeparateTickets = "off",
     fits: Callable[[int, GFlightWithId], bool] | None = None,
+    stop_drops: StopDrops | None = None,
 ) -> Board[GFlightWithId | tuple[GFlightWithId, ...]] | None:
     """Drop-in for fli's `SearchFlights().search()` but each result carries
     its Google Flights opaque flight_id.
@@ -3183,7 +3184,8 @@ def search_with_ids(  # noqa: PLR0915 — one arm per way a pin ends, each accou
     (`_with_separate_tickets`). Only the search itself does; a pinned leg never
     does. A round trip with `top_n` 0 pins nothing and answers with that tab's
     rows alone, for a page of a search asked as several whose outbounds are
-    pinned on other pages."""
+    pinned on other pages. `stop_drops` is the tally `keep` adds to, which a
+    Cheapest tab that `keep` breaks on leaves as it was."""
     if first is None:
         first = outbound_page(filters, transport=transport, currency=currency)
 
@@ -3198,6 +3200,7 @@ def search_with_ids(  # noqa: PLR0915 — one arm per way a pin ends, each accou
             currency=currency,
             keep=keep,
             fits=fits,
+            stop_drops=stop_drops,
         )
         if separate_tickets != "off" and not selected_count
         else None
@@ -3356,6 +3359,7 @@ def _with_separate_tickets(
     currency: str,
     keep: Callable[[int, GFlightWithId], bool] | None,
     fits: Callable[[int, GFlightWithId], bool] | None = None,
+    stop_drops: StopDrops | None = None,
     stopped: GfBackendError | None = None,
 ) -> Board[GFlightWithId | tuple[GFlightWithId, ...]]:
     """`answer` with the Cheapest tab's separate-ticket itineraries added
@@ -3380,7 +3384,8 @@ def _with_separate_tickets(
 
     The page's unread rows are added to `answer`'s, as its filtered marked rows
     are to its dropped ones: a flight on one of them is on Google's board. Where
-    the filter could not read one of its marked rows, they all count as unread."""
+    the filter could not read one of its marked rows, they all count as unread, and
+    none of them in `stop_drops`."""
 
     def with_notes(
         rows: Iterable[GFlightWithId | tuple[GFlightWithId, ...]],
@@ -3415,6 +3420,7 @@ def _with_separate_tickets(
     if room is not None and not room.take():
         return with_notes(answer, failed=GfPageBudgetError("the search may load no more pages"))
     unparsed = 0
+    over = None if stop_drops is None else (stop_drops.rows, stop_drops.ceiling)
     try:
         page = _with_board_currency(
             _one_call_laddered(filters, transport, currency=currency, cheapest=True), currency
@@ -3436,6 +3442,8 @@ def _with_separate_tickets(
         failed = e if isinstance(e, GfBackendError) else query_failed(e)
         if isinstance(e, _PageUnreadError):
             unparsed = e.unread
+        if stop_drops is not None and over is not None:
+            stop_drops.rows, stop_drops.ceiling = over
         return with_notes(answer, failed=failed, unread=unparsed)
     # Counted with the base's, so an answer they would have filled reads as
     # none matching the routing, not as Google having no flights.

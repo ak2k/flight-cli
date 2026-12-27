@@ -6501,17 +6501,17 @@ def _gflight_results(
         return merged
     # Only a multi-cabin round trip, or a round trip asked as several pages,
     # sets `first` or `prefer`, only a search whose renderer marks a
-    # separate-ticket row `separate_tickets`, and only a `+CABIN` search `fits`,
-    # so every other search makes the one call to `search_with_ids` a single
-    # search makes.
+    # separate-ticket row `separate_tickets` and `stop_drops`, and only a `+CABIN`
+    # search `fits`, so every other search makes the one call to
+    # `search_with_ids` a single search makes.
     handed: dict[str, Any] = {}
     if first is not None:
         handed["first"] = first
     if prefer:
         handed["prefer"] = prefer
-    if separate_tickets != "off":
-        handed["separate_tickets"] = separate_tickets
     with _gflight_query(legs, opts, gf_mode, gf_headed) as query:
+        if separate_tickets != "off":
+            handed.update(separate_tickets=separate_tickets, stop_drops=query.stop_drops)
         if query.fits is not None:
             handed["fits"] = query.fits
         served = search_with_ids(

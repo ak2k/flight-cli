@@ -50,6 +50,7 @@ from test_gf_chunked_search import (
     _matrix_only_reasons,
     _no_backoff,  # noqa: F401  # pyright: ignore[reportUnusedImport] - autouse fixture
     _numbers,
+    _one_stop,
     _row,
     _search,
     _unreadable,
@@ -1386,3 +1387,26 @@ def test_the_rows_left_unread_on_a_page_whose_returns_were_refused_are_counted_o
     notes = _envelope_of(result)["notes"]
     rows = f"Google Flights: {4 + returns + lost} economy rows its pages served could not be read"
     assert any(n.startswith(rows) for n in notes), notes
+
+
+@pytest.mark.parametrize("own", [0, 1], ids=["none-on-the-page", "one-on-the-page"])
+def test_a_tab_the_filter_breaks_on_adds_no_row_over_the_stop_ceiling(
+    monkeypatch: pytest.MonkeyPatch, own: int
+) -> None:
+    """The tab holds a one-stop row, then one the filter breaks on, so both are
+    unread. The page has `own` one-stop rows, which the ceiling line still counts."""
+    bad_id: Any = 99
+    broken = replace(_marked(_row(960, _DEP, "JFK", "LAX", 50.0)), flight_id=bad_id)
+    google = _Google(
+        [("JFK", "LAX")],
+        added=lambda _page: [_one_stop(900, "JFK", "LAX")] * own,
+        marked=lambda _page: [_marked(_one_stop(910, "JFK", "LAX")), broken],
+    )
+    argv = (*_ENVELOPE, "--stops", "0", "--extension", "MAXCONNECT 5:00")
+    result = _search(monkeypatch, google, "JFK", "LAX", *argv)
+    assert result.exit_code == 0, result.output
+    notes = _envelope_of(result)["notes"]
+    assert any(n.startswith("Google Flights: 2 economy rows its pages") for n in notes), notes
+    over = [n for n in notes if "over the stop ceiling" in n]
+    assert len(over) == own, notes
+    assert all(n.startswith("Google Flights returned 1 row over") for n in over), over
