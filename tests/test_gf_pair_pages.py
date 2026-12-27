@@ -1163,3 +1163,13 @@ def test_a_cheapest_tab_row_the_filter_cannot_read_costs_that_tab_alone(
     assert env["complete"] is False
     unread = "separate tickets not read: the query failed: 1 validation error for Slice"
     assert _flat(result.stderr).count(unread) == len(google.cheapest) == pages, result.stderr
+
+
+def test_an_untyped_reason_that_ends_in_a_full_stop_is_said_with_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    error = TooManyRedirects("30 redirects followed. See the page for more details.")
+    google = _Google([("JFK", "LAX")], refuse_cheapest=lambda _page: error)
+    result = _search(monkeypatch, google, "JFK", "LAX", *_ENVELOPE)
+    assert result.exit_code == 0, result.output
+    assert _flat(result.stderr).endswith(f"not read: the query failed: {error}"), result.stderr

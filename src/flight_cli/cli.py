@@ -6834,7 +6834,7 @@ class _PageAsk:
 def _unread_reason(e: GfBackendError, gf_mode: GfTransportMode, *, bags: bool) -> str:
     """Why the page or tab that met `e` was not read, with no full stop."""
     if untyped_cause(e) is not None:
-        return f"the query failed: {_safe_text(e)}"
+        return f"the query failed: {_safe_text(e)}".removesuffix(".")
     rung = _rung_reached(gf_mode)
     # `removesuffix`: a browser refusal's note ends in its remedy's full stop.
     return _gf_refusal(e, transport=rung, bags=bags).note.removesuffix(".")
