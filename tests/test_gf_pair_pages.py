@@ -1239,3 +1239,23 @@ def test_a_tab_that_breaks_beside_refused_returns_is_said_with_the_refusal(
     said = _flat(result.output)
     assert said.lower().count(f"itineraries on separate tickets not read: {_ODD}.") == lines, said
     assert said.count("Google Flights returned HTTP 503") >= 1, said
+
+
+@pytest.mark.parametrize("unread", [0, 2])
+def test_the_rows_of_a_tab_the_filter_cannot_read_are_counted_as_unread(
+    monkeypatch: pytest.MonkeyPatch, unread: int
+) -> None:
+    """`unread` rows the parser could not read, and one on separate tickets that
+    the filter could not: Google lists a flight on any of them."""
+    bad_id: Any = 99
+    marked = replace(_marked(_row(960, _DEP, "JFK", "LAX", 50.0)), flight_id=bad_id)
+    google = _Google([("JFK", "LAX")], marked=lambda _page: [marked])
+
+    def call(filters: Any, *, cheapest: bool = False, **kw: Any) -> gfid.Board[gfid.GFlightWithId]:
+        board = google(filters, cheapest=cheapest, **kw)
+        return gfid.Board(board, unread=unread) if cheapest else board
+
+    result = _search(monkeypatch, call, "JFK", "LAX", *_ENVELOPE, "--extension", "MAXCONNECT 5:00")
+    notes = _envelope_of(result)["notes"]
+    rows = f"Google Flights: {unread + 1} economy rows its pages served could not be read"
+    assert any(n.startswith(rows) for n in notes), notes

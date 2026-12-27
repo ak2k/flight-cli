@@ -3378,7 +3378,8 @@ def _with_separate_tickets(
     it, leaves `answer` as it is and says why on `separate_failed`.
 
     The page's unread rows are added to `answer`'s, as its filtered marked rows
-    are to its dropped ones: a flight on one of them is on Google's board."""
+    are to its dropped ones: a flight on one of them is on Google's board. Where
+    the filter could not read one of its marked rows, they all count as unread."""
 
     def with_notes(
         rows: Iterable[GFlightWithId | tuple[GFlightWithId, ...]],
@@ -3412,10 +3413,13 @@ def _with_separate_tickets(
     room = _tab_room.get()
     if room is not None and not room.take():
         return with_notes(answer, failed=GfPageBudgetError("the search may load no more pages"))
+    unparsed = 0
     try:
         page = _with_board_currency(
             _one_call_laddered(filters, transport, currency=currency, cheapest=True), currency
         )
+        # What stays unread where the filter breaks on a marked row.
+        unparsed = page.unread + sum(r.ticketing is not None for r in page)
         listed = [
             replace(m, top_flight=False)
             for r in page
@@ -3425,7 +3429,8 @@ def _with_separate_tickets(
     except Exception as e:  # noqa: BLE001 — the tab is an extra read; the board stands
         # The page's own board was read, so no error here costs it.
         failed = e if isinstance(e, GfBackendError) else query_failed(e)
-        unparsed = e.unread if isinstance(e, _PageUnreadError) else 0
+        if isinstance(e, _PageUnreadError):
+            unparsed = e.unread
         return with_notes(answer, failed=failed, unread=unparsed)
     # Counted with the base's, so an answer they would have filled reads as
     # none matching the routing, not as Google having no flights.
