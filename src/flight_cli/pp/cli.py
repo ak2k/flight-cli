@@ -1011,6 +1011,10 @@ def _render_matches(
         cash_str = m.itinerary.price or "—"
         empty: Mapping[str, float] = {}
         per_cabin_cash = cash_per_cabin.get(id(m.itinerary), empty) if cash_per_cabin else empty
+        # The fare buys every slice and an award's miles buy one, so only a
+        # one-slice itinerary has a value to print.
+        if len(itn.slices) != 1:
+            per_cabin_cash = empty
 
         cells = [_safe_text(flight)]
         if show_route:
