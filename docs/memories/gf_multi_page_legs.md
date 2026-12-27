@@ -173,7 +173,8 @@ not reach after a stop takes the stop's error, since no page line names it.
 A tab that stopped the search, when no page line names that stop, is
 `separate_failed` ahead of an earlier page's refusal. Every other page's
 refused tab that no line names is said on a line of its own
-(`_PageAsk.displaced`).
+(`_PageAsk.displaced`). Where nothing merged and an error is raised, no tab line
+is printed, so the first page's failed tab has a line of its own too.
 Under `--gf-transport browser` one Chrome serves every page
 (`cli._browser_scope`).
 The pin loop and "A partial round trip is a success, deliberately" are in

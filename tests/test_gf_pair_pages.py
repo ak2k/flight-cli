@@ -1259,3 +1259,32 @@ def test_the_rows_of_a_tab_the_filter_cannot_read_are_counted_as_unread(
     notes = _envelope_of(result)["notes"]
     rows = f"Google Flights: {unread + 1} economy rows its pages served could not be read"
     assert any(n.startswith(rows) for n in notes), notes
+
+
+@pytest.mark.parametrize("ret", [False, True], ids=["one-way", "round-trip"])
+@pytest.mark.parametrize("failed", [0, 1], ids=["first-refused", "second-refused"])
+def test_a_broken_tab_is_said_where_another_pages_refusal_ends_the_search(
+    monkeypatch: pytest.MonkeyPatch, failed: int, ret: bool
+) -> None:
+    google = _Google(
+        [],
+        refuse=lambda page: GfUpstreamStatusError(503) if page == _HALVES[failed] else None,
+        refuse_cheapest=lambda _page: TooManyRedirects("too many redirects"),
+    )
+    result = _search(monkeypatch, google, ",".join(_EAST), "LAX", *_FAST, ret=ret)
+    assert result.exit_code == 1, result.output
+    said = _flat(result.stderr)
+    unread = f"): itineraries on separate tickets not read: {_ODD}."
+    assert said.count(unread) == 1, said
+    assert f"Google Flights page {2 - failed} of 2 (" in said.partition(unread)[0], said
+
+
+def test_a_tabs_stop_that_ends_an_empty_search_is_said_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    google = _Google([], refuse_cheapest=lambda _page: GfThrottledError("rate-limited"))
+    argv = (*_FAST, "--gf-transport", "http")
+    result = _search(monkeypatch, google, ",".join(_EAST), "LAX", *argv)
+    assert result.exit_code == 1, result.output
+    said = _flat(result.stderr)
+    assert said.count("Google Flights rate-limited") == 1, said

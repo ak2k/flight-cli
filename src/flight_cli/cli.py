@@ -6799,18 +6799,23 @@ class _PageAsk:
         self.stopped_at = self.stop = None
         return sorted(again)
 
-    def tab_refusal(self, tabs: dict[int, GfBackendError]) -> GfBackendError | None:
+    def tab_refusal(
+        self, tabs: dict[int, GfBackendError], rows: list[Any]
+    ) -> GfBackendError | None:
         """The refusal the one tab line says, of the pages' refused tabs, those of
         the answered pages in `tabs`: the first page's, but a stop no page line
         names goes ahead of it. Every other page's refusal that no line names is
-        `displaced` onto a line of its own."""
+        `displaced` onto a line of its own. So is the first page's where the merge
+        holds no `rows` and `raise_if_empty` ends the search: no tab line follows."""
         tabs = {**self.tabs, **tabs}
         if not tabs:
             return None
         first = min(tabs)
         stop = self.stop
         said = tabs[first]
-        if (
+        if not rows and (ending := self._ending()) is not None:
+            said = ending
+        elif (
             stop is not None
             and tabs[first] is not stop
             and stop not in self.failed.values()
@@ -6833,13 +6838,16 @@ class _PageAsk:
         empty board beside a page that never answered would read as a route
         with no flights, and a refusal is handed to Matrix or exits with its
         reason where that would not."""
-        if rows:
+        if rows or (e := self._ending()) is None:
             return
+        raise e if (cause := untyped_cause(e)) is None else cause
+
+    def _ending(self) -> GfBackendError | None:
+        """The failure that ends a search none of whose pages served a row, or None
+        where every page answered."""
         if self.failed:
-            first = self.failed[min(self.failed)]
-            raise first if (cause := untyped_cause(first)) is None else cause
-        if self.unasked and self.stop is not None:
-            raise self.stop
+            return self.failed[min(self.failed)]
+        return self.stop if self.unasked else None
 
 
 def _unread_reason(e: GfBackendError, gf_mode: GfTransportMode, *, bags: bool) -> str:
@@ -7126,9 +7134,9 @@ def _gflight_pages(  # noqa: PLR0915 — one pass over the pages, an arm per way
     # Google served the rows of a page none of whose rows parsed, so a flight
     # on one of them is on its board though the page is missing.
     unread += sum(e.unread for e in asked.failed.values() if isinstance(e, _PageUnreadError))
-    separate_failed = asked.tab_refusal(tabs_failed)
-    asked.report()
     rows = _merged_boards(boards, currency=opts.currency or "USD")
+    separate_failed = asked.tab_refusal(tabs_failed, rows)
+    asked.report()
     asked.raise_if_empty(rows)
     if rows and len(pages[0]) >= _ROUND_TRIP_LEGS:
         err.print(
@@ -7465,13 +7473,13 @@ def _gflight_search(
         else:
             split.unasked.update(range(len(pairs)))
     boards = list(combined.values())
+    unmarked = [Board([_without_top_marks(r) for r in b]) for b in paired]
+    rows = _merged_boards([*boards, *unmarked], currency=opts.currency or "USD")
     separate_failed = whole.tab_refusal(
-        _tabs_unread(combined, pages=len(whole.pages), sellers=sellers)
+        _tabs_unread(combined, pages=len(whole.pages), sellers=sellers), rows
     )
     whole.report()
     _report_pairs(split)
-    unmarked = [Board([_without_top_marks(r) for r in b]) for b in paired]
-    rows = _merged_boards([*boards, *unmarked], currency=opts.currency or "USD")
     if whole.failed or whole.unasked:
         whole.raise_if_empty(rows)
     totals = _page_totals(boards, whole)
