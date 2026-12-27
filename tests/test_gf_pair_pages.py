@@ -12,6 +12,7 @@ import signal
 import threading
 import time
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -1098,4 +1099,45 @@ def test_the_combined_pages_history_and_facets_are_the_searchs(
     assert [f.price_low for f in facets] == told
     assert (len(board.page_histories), len(board.page_facets)) == (
         (0, 0) if len(told) == 1 else (2, 2)
+    )
+
+
+@pytest.mark.parametrize(
+    ("origins", "pages"),
+    [(("JFK",), 1), (("JFK", "EWR"), 1), (_EAST, 2)],
+    ids=["one-pair", "one-combined-page", "two-combined-pages"],
+)
+def test_a_cheapest_tab_that_breaks_untyped_leaves_its_page_answered(
+    monkeypatch: pytest.MonkeyPatch, origins: tuple[str, ...], pages: int
+) -> None:
+    google = _Google(
+        [(o, "LAX") for o in origins],
+        refuse_cheapest=lambda _page: TooManyRedirects("too many redirects"),
+    )
+
+    def call(filters: Any, **kw: Any) -> gfid.Board[gfid.GFlightWithId]:
+        insight = gfid.PriceInsight(100.0, 150.0, 300.0, "USD")
+        return gfid.Board(google(filters, **kw), insight=insight)
+
+    result = _search(monkeypatch, call, ",".join(origins), "LAX", *_ENVELOPE)
+    assert result.exit_code == 0, result.output
+    assert len(google.cheapest) == pages
+    env = _envelope_of(result)
+    assert len([r for c in env["results"] for r in c["rows"]]) == len(origins)
+    assert len(env["insight"]) == pages
+    assert env["complete"] is False
+    said = _flat(result.stderr)
+    assert "is missing" not in said, said
+    unread = "separate tickets not read: the query failed: too many redirects."
+    assert said.count(unread) == pages, said
+
+
+def test_the_multi_page_note_says_an_untyped_tab_error_costs_that_tab_alone() -> None:
+    """The memory note on paged searches states what a tab that breaks untyped costs."""
+    note = Path(__file__).resolve().parent.parent / "docs/memories/gf_multi_page_legs.md"
+    text = " ".join(note.read_text(encoding="utf-8").split())
+    assert (
+        "Any error in a tab leaves the page's board as it was. An untyped one costs that tab "
+        "alone: the next page is still asked, and the tab's line says "
+        "`the query failed: <error>`." in text
     )
