@@ -423,3 +423,32 @@ def test_the_readme_says_a_fare_for_several_slices_gets_no_cents_per_mile() -> N
         "The cents-per-mile valuation is for a one-way fare. A round-trip or multi-city row "
         "prints none, because its fare covers more than the leg."
     ) in readme
+
+
+def test_a_multi_city_fare_gives_an_award_no_cents_per_mile_on_any_leg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The one-slice fare keeps its line, so its absence on the longer fares is
+    the slice count's doing."""
+    import io
+
+    from rich.console import Console
+
+    import flight_cli.pp.cli as pp_cli
+
+    for count in (1, 3, 4):
+        slices = [
+            Slice(flights=[f"BA{leg}"], departure=f"2026-08-{15 + leg}T18:00:00")
+            for leg in range(count)
+        ]
+        it = Itinerary(displayTotal="USD900.00", itinerary=ItineraryDetails(slices=slices))
+        match = MatchedFare(itinerary=it, awards=[_ra("American", 30000, 0.0)])
+        cash = {id(it): {"Economy": 900.0}}
+        for leg in range(count):
+            buf = io.StringIO()
+            monkeypatch.setattr(pp_cli, "console", Console(file=buf, width=200))
+            pp_cli._render_matches([match], ("Economy",), slice_index=leg, cash_per_cabin=cash)
+            text = buf.getvalue()
+            assert f"BA{leg} " in text
+            assert "30.0k American" in text
+            assert ("¢/mi" in text) == (count == 1)
