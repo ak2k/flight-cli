@@ -41,10 +41,13 @@ from test_gf_chunked_search import (
     _EX6_PAGES,
     _EX6_TO,
     Page,
+    _booked_in,
     _codes,
     _flat,
     _Google,
     _marked,
+    _matrix_lists,
+    _matrix_only_reasons,
     _no_backoff,  # noqa: F401  # pyright: ignore[reportUnusedImport] - autouse fixture
     _numbers,
     _row,
@@ -1306,3 +1309,28 @@ def test_a_cabins_throttled_tab_names_no_browser_where_chrome_could_not_open(
     said = _flat(_search(monkeypatch, google, "JFK", "LAX", *argv, ret=True).stderr)
     unread = "itineraries on separate tickets not read: Google Flights rate-limited."
     assert said.count(unread) == 2, said
+
+
+@pytest.mark.parametrize(
+    ("broken", "beside"),
+    [({"flight_id": 99}, True), ({"amenities": None}, False)],
+    ids=["row-check", "cabin-check"],
+)
+def test_a_tab_fare_listed_in_a_second_cabin_that_cannot_be_read_is_counted_as_unread(
+    monkeypatch: pytest.MonkeyPatch, broken: dict[str, Any], beside: bool
+) -> None:
+    """The tab lists AA960 in first on one ticket and again in economy on separate
+    tickets, the listing `+CABIN 3` takes. AA961, `beside` it, is taken on one
+    ticket, so the base board shows it and it is not unread."""
+
+    def listed(number: int, cabin: str, **kw: Any) -> gfid.GFlightWithId:
+        row = _row(number, _DEP, "JFK", "LAX", 50.0)
+        return replace(_booked_in(row, cabin), others=(replace(_marked(row), **kw),))
+
+    rows = [listed(961, "ECONOMY")] * beside + [listed(960, "FIRST", **broken)]
+    google = _Google([("JFK", "LAX")], marked=lambda _page: rows)
+    monkeypatch.setattr(cli, "_matrix_into", _matrix_lists(("AA960", _DEP, "JFK", "LAX")))
+    argv = ("--enrich", "--format", "json", "--cabin", "economy", "--ext", "+CABIN 3")
+    result = _search(monkeypatch, google, "JFK", "LAX", *argv)
+    assert _matrix_only_reasons(result) == [["google_unread"]]
+    assert json.loads(result.stdout)["cross_check"]["google"]["unread"] == 1

@@ -3418,13 +3418,17 @@ def _with_separate_tickets(
         page = _with_board_currency(
             _one_call_laddered(filters, transport, currency=currency, cheapest=True), currency
         )
-        # What stays unread where the filter breaks on a marked row.
-        unparsed = page.unread + sum(r.ticketing is not None for r in page)
+        # What stays unread where `fits` breaks: every itinerary with a marked listing.
+        unparsed = page.unread + sum(
+            any(o.ticketing is not None for o in (r, *r.others)) for r in page
+        )
         listed = [
             replace(m, top_flight=False)
             for r in page
             if (m := _marked_listing(r, fits)) is not None
         ]
+        # Where `keep` breaks: those it is handed. The base board shows the others.
+        unparsed = page.unread + len(listed)
         marked = [r for r in listed if keep is None or keep(0, r)]
     except Exception as e:  # noqa: BLE001 — the tab is an extra read; the board stands
         # The page's own board was read, so no error here costs it.
