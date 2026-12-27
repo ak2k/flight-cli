@@ -1141,3 +1141,25 @@ def test_the_multi_page_note_says_an_untyped_tab_error_costs_that_tab_alone() ->
         "alone: the next page is still asked, and the tab's line says "
         "`the query failed: <error>`." in text
     )
+
+
+@pytest.mark.parametrize("hide", [(), ("--no-separate-tickets",)], ids=["show", "hide"])
+@pytest.mark.parametrize(("origins", "pages"), [(("JFK",), 1), (_EAST, 2)], ids=["one", "two"])
+def test_a_cheapest_tab_row_the_filter_cannot_read_costs_that_tab_alone(
+    monkeypatch: pytest.MonkeyPatch, origins: tuple[str, ...], pages: int, hide: tuple[str, ...]
+) -> None:
+    bad_id: Any = 99  # the row parser passes an id of any type on
+    google = _Google(
+        [(o, "LAX") for o in origins],
+        marked=lambda page: [
+            replace(_marked(_row(960, _DEP, page[0][0], "LAX", 50.0)), flight_id=bad_id)
+        ],
+    )
+    argv = (*_ENVELOPE, *hide, "--extension", "MAXCONNECT 5:00")
+    result = _search(monkeypatch, google, ",".join(origins), "LAX", *argv)
+    assert result.exit_code == 0, result.output
+    env = _envelope_of(result)
+    assert len([r for c in env["results"] for r in c["rows"]]) == len(origins)
+    assert env["complete"] is False
+    unread = "separate tickets not read: the query failed: 1 validation error for Slice"
+    assert _flat(result.stderr).count(unread) == len(google.cheapest) == pages, result.stderr

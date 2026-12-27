@@ -3415,15 +3415,17 @@ def _with_separate_tickets(
         page = _with_board_currency(
             _one_call_laddered(filters, transport, currency=currency, cheapest=True), currency
         )
+        listed = [
+            replace(m, top_flight=False)
+            for r in page
+            if (m := _marked_listing(r, fits)) is not None
+        ]
+        marked = [r for r in listed if keep is None or keep(0, r)]
     except Exception as e:  # noqa: BLE001 — the tab is an extra read; the board stands
         # The page's own board was read, so no error here costs it.
         failed = e if isinstance(e, GfBackendError) else query_failed(e)
         unparsed = e.unread if isinstance(e, _PageUnreadError) else 0
         return with_notes(answer, failed=failed, unread=unparsed)
-    listed = [
-        replace(m, top_flight=False) for r in page if (m := _marked_listing(r, fits)) is not None
-    ]
-    marked = [r for r in listed if keep is None or keep(0, r)]
     # Counted with the base's, so an answer they would have filled reads as
     # none matching the routing, not as Google having no flights.
     filtered = len(listed) - len(marked)
