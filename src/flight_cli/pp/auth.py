@@ -291,7 +291,9 @@ def tokens_from_supabase_cookies(cookies: list[dict[str, Any]]) -> Tokens:
         )
     joined = "".join(by_idx[i] for i in sorted(by_idx))
     if joined.startswith("base64-"):
-        decoded = base64.b64decode(joined.removeprefix("base64-") + "==", validate=False)
+        # @supabase/ssr writes the URL-safe alphabet; standard values pass through.
+        encoded = joined.removeprefix("base64-").replace("-", "+").replace("_", "/")
+        decoded = base64.b64decode(encoded + "==", validate=False)
         raw_json = decoded.decode("utf-8")
     else:
         raw_json = joined
