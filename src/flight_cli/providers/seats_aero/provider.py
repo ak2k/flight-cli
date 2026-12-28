@@ -309,13 +309,13 @@ class SeatsAeroProvider:
             record_failure(self.name, deadline_reason())
             return []
 
-        # Collect all trips across all (program, date) availability items
-        # for this leg. The matcher is provider-blind: it gets a flat list
-        # of AwardFlight and joins by (flight#, date) / (route, time).
-        all_trips: list[SeatsAvailabilityTrip] = []
-        tax_currency = "USD"
+        # One item is one (route, date, program) and states its own tax
+        # currency, so each item's trips are grouped under that currency. The
+        # matcher is provider-blind: it gets a flat list of AwardFlight and
+        # joins by (flight#, date) / (route, time).
+        awards: list[AwardFlight] = []
         for item in page.data:
-            if item.TaxesCurrency:
-                tax_currency = item.TaxesCurrency
-            all_trips.extend(item.AvailabilityTrips)
-        return _group_trips_to_awards(all_trips, tax_currency=tax_currency)
+            awards += _group_trips_to_awards(
+                item.AvailabilityTrips, tax_currency=item.TaxesCurrency or "USD"
+            )
+        return awards
