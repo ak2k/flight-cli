@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import cast
 
 import anyio
+import h11
 import httpx
 import pytest
 
@@ -60,9 +61,9 @@ def _token_or_refusal() -> str:
 
 
 _REFUSAL = (
-    "The PointsPath access token is blank or holds a space, a control character or a "
-    "non-ASCII character. Replace PP_ACCESS_TOKEN if it is set; otherwise run "
-    "`flight auth pp login`."
+    "No HTTP header can carry the PointsPath access token: it is blank, ends in whitespace, "
+    "or holds a line break, a NUL or a non-ASCII character. Replace PP_ACCESS_TOKEN if it is "
+    "set; otherwise run `flight auth pp login`."
 )
 
 
@@ -80,8 +81,8 @@ def test_whitespace_around_an_environment_access_token_is_dropped(
 
 @pytest.mark.parametrize(
     "token",
-    ["head\ntail", "head tail", "head\x1btail", "head\u00e9tail", "\n"],
-    ids=["lf-inside", "space-inside", "escape", "non-ascii", "blank"],
+    ["head\ntail", "head\u00e9tail", "\n"],
+    ids=["lf-inside", "non-ascii", "blank"],
 )
 def test_an_environment_access_token_no_header_can_carry_is_refused_unquoted(
     monkeypatch: pytest.MonkeyPatch, token: str
@@ -106,3 +107,52 @@ def test_a_stored_null_access_token_is_left_to_pointspath() -> None:
 def test_a_stored_login_holding_no_token_and_no_expiry_is_refused(token: object) -> None:
     auth_mod.save_tokens(auth_mod.Tokens(cast("str", token), "", expires_at=0))
     assert "No refresh_token" in str(_token_or_refusal())
+
+
+# Whitespace or a control character a header can carry, so PointsPath answers 401.
+@pytest.mark.parametrize("token", [" access", "\taccess", "head tail", "head\x1btail"], ids=repr)
+def test_a_stored_token_a_header_can_carry_is_refreshed_after_a_401(
+    monkeypatch: pytest.MonkeyPatch, token: str
+) -> None:
+    auth_mod.save_tokens(auth_mod.Tokens(token, "refresh", expires_at=4_000_000_000))
+
+    def refreshed(_stale: auth_mod.Tokens) -> auth_mod.Tokens:
+        return auth_mod.Tokens("fresh", "refresh", expires_at=4_000_000_000)
+
+    monkeypatch.setattr(client_mod, "refresh_tokens", refreshed)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200 if request.headers["authorization"] == "Bearer fresh" else 401)
+
+    async def go() -> int | str:
+        try:
+            c = client_mod.PPClient(auth_mod.get_valid_tokens())
+        except auth_mod.PPAuthError as e:
+            return str(e)
+        c._client = httpx.AsyncClient(
+            transport=httpx.MockTransport(answer), base_url=client_mod.API_BASE
+        )
+        try:
+            return (await c._request("GET", "/api/pricing-info")).status_code
+        finally:
+            await c.aclose()
+
+    assert anyio.run(go) == 200
+
+
+def test_a_stored_token_is_refused_exactly_when_no_header_can_carry_it() -> None:
+    def carried(token: str) -> bool:
+        try:
+            raw = httpx.Headers({"host": "x", "authorization": f"Bearer {token}"}).raw
+            _ = h11.Request(method="GET", target="/", headers=raw)
+        except (UnicodeEncodeError, h11.LocalProtocolError):
+            return False
+        return True
+
+    tokens = ["", *(t for c in map(chr, range(256)) for t in (c, c + "a", "a" + c, f"a{c}a"))]
+    wrong: list[str] = []
+    for token in tokens:
+        auth_mod.save_tokens(auth_mod.Tokens(token, "", expires_at=4_000_000_000))
+        if (_token_or_refusal() == token) != carried(token):
+            wrong.append(token)
+    assert wrong == []

@@ -46,7 +46,9 @@ TOKENS_PATH = CONFIG_DIR / "pp.json"
 # Refresh when token has < 60s left, to avoid mid-request expiry.
 REFRESH_LEEWAY_SECS = 60
 
-_SENDABLE_TOKEN = re.compile(r"[!-~]+")  # printable ASCII without the space
+# What h11 accepts after "Bearer ": ASCII with no NUL and no line break, not
+# ending in a space or a tab. PointsPath judges the rest, and a 401 refreshes.
+_SENDABLE_TOKEN = re.compile(r"[\x01-\t\x0e-\x7f]*[\x01-\x08\x0e-\x1f!-\x7f]")
 
 
 class PPAuthError(Exception):
@@ -235,9 +237,9 @@ def get_valid_tokens() -> Tokens:
     # the token is refused here, unquoted. A stored one may be null, hence str().
     if not _SENDABLE_TOKEN.fullmatch(str(t.access_token)):
         raise PPAuthError(
-            "The PointsPath access token is blank or holds a space, a control character or a "
-            "non-ASCII character. Replace PP_ACCESS_TOKEN if it is set; otherwise run "
-            "`flight auth pp login`."
+            "No HTTP header can carry the PointsPath access token: it is blank, ends in "
+            "whitespace, or holds a line break, a NUL or a non-ASCII character. Replace "
+            "PP_ACCESS_TOKEN if it is set; otherwise run `flight auth pp login`."
         )
     return t
 
