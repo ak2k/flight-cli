@@ -1061,6 +1061,31 @@ def test_the_pointspath_expiry_is_the_token_that_answered_after_a_refresh_on_401
     )
 
 
+def test_pointspath_passes_an_access_token_alone_saying_its_expiry_is_unknown(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers["authorization"])
+        return httpx.Response(200, json={"pricingInfos": []})
+
+    monkeypatch.setenv("PP_ACCESS_TOKEN", _PP_ACCESS)
+    monkeypatch.setattr(pp_client, "PRICING_CACHE", world.tmp / "pp_pricing.json")
+    monkeypatch.setattr(_doctor, "PPClient", _real_pp(answer))
+    c = _by_id(_run())["pointspath"]
+    assert (c.status, c.detail) == (
+        "pass",
+        "token expiry unknown; pricing-info lists 0 programs",
+    )
+    assert sent == [f"Bearer {_PP_ACCESS}"]
+    doc = (pathlib.Path(__file__).parents[1] / "docs/memories/doctor.md").read_text()
+    assert (
+        "(refreshed if stale; a token of unknown expiry with no refresh token is sent as it is)"
+        in doc
+    )
+
+
 def _real_pp(
     answer: Callable[[httpx.Request], httpx.Response],
 ) -> Callable[[pp_auth.Tokens], pp_client.PPClient]:
