@@ -143,3 +143,19 @@ def test_an_unread_token_is_printed_inert() -> None:
 @pytest.mark.parametrize("token", [":smile:", "AA:ok:"])
 def test_an_unread_token_with_an_emoji_shortcode_prints_as_typed(token: str) -> None:
     assert _explain(token) == (1, [f"{token!r}  ->  not recognized"])
+
+
+def test_a_non_ascii_space_in_a_routing_leaves_its_token_unread() -> None:
+    ua = "UA  ->  one flight marketed by UA"
+    cases: list[tuple[str, list[str], str]] = [
+        ("LH+\u2028", [], "LH+\u2028"),
+        ("\u3000LH+", [], "\u3000LH+"),
+        ("LH+\u00a0AA", [], "LH+\u00a0AA"),
+        ("LH+\u0085AA", [], "LH+\u0085AA"),
+        ("UA\tLH+\u00a0AA\n", [ua], "LH+\u00a0AA"),
+        # The spaces just inside the brackets leave no empty token.
+        ("[ LH+\u00a0AA ]", [], "LH+\u00a0AA"),
+    ]
+    assert [_explain(routing) for routing, _, _ in cases] == [
+        (1, [*read, f"{unread!r}  ->  not recognized"]) for _, read, unread in cases
+    ]
