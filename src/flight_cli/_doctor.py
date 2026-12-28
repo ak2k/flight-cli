@@ -582,12 +582,12 @@ class _Doctor:
 
         programs, answered = anyio.run(go)
         self._remember(answered.access_token, answered.refresh_token)
-        expires = dt.datetime.fromtimestamp(answered.expires_at, tz=dt.UTC)
-        return (
-            "pass",
-            f"token valid until {expires:%Y-%m-%d %H:%M} UTC; "
-            f"pricing-info lists {programs} programs",
-        )
+        if answered.expires_at:
+            expires = dt.datetime.fromtimestamp(answered.expires_at, tz=dt.UTC)
+            validity = f"token valid until {expires:%Y-%m-%d %H:%M} UTC"
+        else:
+            validity = "token expiry unknown"
+        return ("pass", f"{validity}; pricing-info lists {programs} programs")
 
     def _remember(self, *secrets: object) -> None:
         # `Tokens.from_json` keeps a stored field as it finds it, null included,

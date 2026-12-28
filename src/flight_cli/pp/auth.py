@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import tempfile
 import time
 from dataclasses import dataclass
@@ -44,6 +45,10 @@ TOKENS_PATH = CONFIG_DIR / "pp.json"
 
 # Refresh when token has < 60s left, to avoid mid-request expiry.
 REFRESH_LEEWAY_SECS = 60
+
+# What h11 accepts after "Bearer ": ASCII with no NUL and no line break, not
+# ending in a space or a tab. PointsPath judges the rest, and a 401 refreshes.
+_SENDABLE_TOKEN = re.compile(r"[\x01-\t\x0e-\x7f]*[\x01-\x08\x0e-\x1f!-\x7f]")
 
 
 class PPAuthError(Exception):
@@ -112,12 +117,11 @@ def load_tokens() -> Tokens | None:
     or if the file holds no token store this CLI can read."""
     env_access = os.environ.get("PP_ACCESS_TOKEN")
     if env_access:
-        # Env-override mode: no refresh, no expiry tracking. Caller must
-        # provide a fresh token. We surface this as a Tokens with expires_at=0
-        # so needs_refresh() returns True; refresh() will then try to use
-        # PP_REFRESH_TOKEN if present.
+        # Env-override mode: the expiry is unknown, so expires_at=0. With
+        # PP_REFRESH_TOKEN set, get_valid_tokens refreshes first; without it,
+        # the access token is sent without a refresh.
         return Tokens(
-            access_token=env_access,
+            access_token=env_access.strip(),
             refresh_token=os.environ.get("PP_REFRESH_TOKEN", ""),
             expires_at=0,
             user_email=None,
@@ -220,12 +224,23 @@ def stored_tokens() -> Tokens:
 
 
 def get_valid_tokens() -> Tokens:
-    """Return tokens that are good for at least the next ~minute. A stale
-    token is refreshed by a blocking request. Raises PPAuthError if no tokens
-    are available or the refresh fails."""
+    """Return tokens to send. A stale token is refreshed by a blocking request.
+    A token of unknown expiry with no refresh token is returned as it is, for
+    PointsPath to judge. Raises PPAuthError if no tokens are available, the
+    refresh fails, or the access token cannot be sent in a header."""
     t = stored_tokens()
-    if t.needs_refresh():
+    # The store may hold null or another JSON type here, which is no token to send.
+    is_token = isinstance(cast("object", t.access_token), str)
+    if t.needs_refresh() and (t.expires_at or t.refresh_token or not is_token):
         t = refresh(t)
+    # httpx quotes a header it refuses to send, and callers print its error, so
+    # the token is refused here, unquoted. A stored one may be null, hence str().
+    if not _SENDABLE_TOKEN.fullmatch(str(t.access_token)):
+        raise PPAuthError(
+            "No HTTP header can carry the PointsPath access token: it is blank, ends in "
+            "whitespace, or holds a line break, a NUL or a non-ASCII character. Replace "
+            "PP_ACCESS_TOKEN if it is set; otherwise run `flight auth pp login`."
+        )
     return t
 
 
