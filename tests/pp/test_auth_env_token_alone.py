@@ -48,3 +48,41 @@ def test_a_stored_token_past_its_expiry_with_no_refresh_token_is_refused() -> No
 
     with pytest.raises(auth_mod.PPAuthError, match="No refresh_token"):
         _ = auth_mod.get_valid_tokens()
+
+
+def _token_or_refusal() -> str:
+    try:
+        return auth_mod.get_valid_tokens().access_token
+    except auth_mod.PPAuthError as e:
+        return str(e)
+
+
+_REFUSAL = (
+    "The PointsPath access token is blank or holds a space, a control character or a "
+    "non-ASCII character. Replace PP_ACCESS_TOKEN if it is set; otherwise run "
+    "`flight auth pp login`."
+)
+
+
+@pytest.mark.parametrize(
+    "token",
+    ["access\n", "access\r\n", "access ", "access\t", " access"],
+    ids=["lf", "crlf", "space", "tab", "leading-space"],
+)
+def test_whitespace_around_an_environment_access_token_is_dropped(
+    monkeypatch: pytest.MonkeyPatch, token: str
+) -> None:
+    monkeypatch.setenv("PP_ACCESS_TOKEN", token)
+    assert _token_or_refusal() == "access"
+
+
+@pytest.mark.parametrize(
+    "token",
+    ["head\ntail", "head tail", "head\x1btail", "head\u00e9tail", "\n"],
+    ids=["lf-inside", "space-inside", "escape", "non-ascii", "blank"],
+)
+def test_an_environment_access_token_no_header_can_carry_is_refused_unquoted(
+    monkeypatch: pytest.MonkeyPatch, token: str
+) -> None:
+    monkeypatch.setenv("PP_ACCESS_TOKEN", token)
+    assert _token_or_refusal() == _REFUSAL
