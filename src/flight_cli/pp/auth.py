@@ -112,10 +112,9 @@ def load_tokens() -> Tokens | None:
     or if the file holds no token store this CLI can read."""
     env_access = os.environ.get("PP_ACCESS_TOKEN")
     if env_access:
-        # Env-override mode: no refresh, no expiry tracking. Caller must
-        # provide a fresh token. We surface this as a Tokens with expires_at=0
-        # so needs_refresh() returns True; refresh() will then try to use
-        # PP_REFRESH_TOKEN if present.
+        # Env-override mode: the expiry is unknown, so expires_at=0. With
+        # PP_REFRESH_TOKEN set, get_valid_tokens refreshes first; without it,
+        # the access token is sent as given.
         return Tokens(
             access_token=env_access,
             refresh_token=os.environ.get("PP_REFRESH_TOKEN", ""),
@@ -220,11 +219,12 @@ def stored_tokens() -> Tokens:
 
 
 def get_valid_tokens() -> Tokens:
-    """Return tokens that are good for at least the next ~minute. A stale
-    token is refreshed by a blocking request. Raises PPAuthError if no tokens
-    are available or the refresh fails."""
+    """Return tokens to send. A stale token is refreshed by a blocking request.
+    A token of unknown expiry with no refresh token is returned as it is, for
+    PointsPath to judge. Raises PPAuthError if no tokens are available or the
+    refresh fails."""
     t = stored_tokens()
-    if t.needs_refresh():
+    if t.needs_refresh() and (t.expires_at or t.refresh_token):
         t = refresh(t)
     return t
 
