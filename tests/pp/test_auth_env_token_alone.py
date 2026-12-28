@@ -86,3 +86,9 @@ def test_an_environment_access_token_no_header_can_carry_is_refused_unquoted(
 ) -> None:
     monkeypatch.setenv("PP_ACCESS_TOKEN", token)
     assert _token_or_refusal() == _REFUSAL
+
+
+@pytest.mark.parametrize("token", ["headtail\n", "head\ntail"], ids=["lf", "lf-inside"])
+def test_a_stored_access_token_no_header_can_carry_is_refused_unquoted(token: str) -> None:
+    auth_mod.save_tokens(auth_mod.Tokens(token, "", expires_at=4_000_000_000))
+    assert _token_or_refusal() == _REFUSAL
