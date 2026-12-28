@@ -10,7 +10,9 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
+import click
 import pytest
+import typer
 from typer.testing import CliRunner
 
 from flight_cli import _config, cli
@@ -18,9 +20,12 @@ from flight_cli.client import SEARCH_URL
 from flight_cli.providers import registry
 from flight_cli.providers.pointspath import provider as pp_provider
 from flight_cli.providers.seats_aero import auth as seats_auth
+from flight_cli.wire import to_wire
 
 if TYPE_CHECKING:
     from click.testing import Result
+
+    from flight_cli.domain import SpecificDateSearch
 
 _DEP = (date.today() + timedelta(days=60)).isoformat()
 _RET = (date.today() + timedelta(days=67)).isoformat()
@@ -86,7 +91,6 @@ def test_dry_run_body_carries_the_cap_currency() -> None:
         (["--backend", "gflight"], "Google Flights"),
         ([], "Google Flights"),
         (["--backend", "matrix", "--cabin", "economy,business"], "multi-cabin"),
-        (["--backend", "matrix", "--return", _RET], "multi-leg or round-trip"),
         (["--backend", "matrix", "--format", "csv"], "--format csv"),
     ],
 )
@@ -119,14 +123,10 @@ def test_dry_run_refuses_slice_searches_on_one_stderr_line() -> None:
     ("args", "route"),
     [
         ([*_BASE, "--routing", "BA AA", "--cabin", "economy,business"], "multi-cabin"),
-        (
-            [*_BASE, "--routing", "BA AA", "--routing-ret", "", "--return", _RET],
-            "multi-leg or round-trip",
-        ),
         ([*_BASE, "--routing", "BA AA", "--format", "csv"], "--format csv"),
         (["search", "--slice", "JFK-LHR:" + _DEP, "--slice", "LHR-CDG:" + _DEP], "--slice"),
     ],
-    ids=["multi-cabin", "round-trip", "csv", "slice"],
+    ids=["multi-cabin", "csv", "slice"],
 )
 def test_dry_run_refusal_on_auto_matrix_is_the_only_stderr_line(
     args: list[str], route: str
@@ -144,10 +144,9 @@ def test_dry_run_refusal_on_auto_matrix_is_the_only_stderr_line(
     "args",
     [
         [*_BASE, "--backend", "gflight"],
-        [*_MATRIX, "--return", _RET],
         [*_BASE, "--routing", "BA AA", "--cabin", "economy,business"],
     ],
-    ids=["google-flights", "round-trip", "auto-matrix-multi-cabin"],
+    ids=["google-flights", "auto-matrix-multi-cabin"],
 )
 def test_dry_run_refusal_beside_json_is_the_only_stderr_line(args: list[str]) -> None:
     """The deprecated --json spelling adds no note before the refusal."""
@@ -198,3 +197,61 @@ def test_dry_run_refuses_sellers_as_the_matrix_search_does() -> None:
 
 def test_readme_names_dry_run() -> None:
     assert "--dry-run" in (_ROOT / "README.md").read_text()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        [*_BASE, "--return", _RET, "--routing", "BA+", "--routing-ret", "AA+"],
+        ["search", "--slice", "JFK-LHR:" + _DEP, "--slice", "CDG-JFK:" + _RET],
+    ],
+    ids=["round-trip", "slices"],
+)
+def test_dry_run_prints_every_slice_of_the_query_the_matrix_search_sends(
+    monkeypatch: pytest.MonkeyPatch, args: list[str]
+) -> None:
+    """The body is compared with the one the same search hands the Matrix runner."""
+    asked: list[SpecificDateSearch] = []
+
+    def _record(search: SpecificDateSearch, *_a: object, **_kw: object) -> NoReturn:
+        asked.append(search)
+        raise typer.Exit(0)
+
+    dry = _invoke(*args, "--backend", "matrix", "--dry-run")
+    assert dry.exit_code == 0, dry.output
+    monkeypatch.setattr(cli, "_run", _record)
+    _ = _invoke(*args, "--backend", "matrix", "--cash-only")
+    assert [to_wire(search).as_json() for search in asked] == [_body(dry.stdout)]
+    assert len(_body(dry.stdout)["inputs"]["slices"]) == 2
+
+
+def test_dry_run_refusal_names_the_one_cabin_query_it_prints() -> None:
+    result = _invoke(*_BASE, "--backend", "gflight", "--dry-run")
+    assert result.stderr.strip() == (
+        "--dry-run does not cover Google Flights searches yet; it prints a one-cabin Matrix query."
+    )
+    doc = cli._dry_run_matrix.__doc__  # pyright: ignore[reportPrivateUsage] — the pinned docstring
+    assert (doc or "").startswith(
+        "`search --dry-run`: print the one-cabin Matrix query without sending it."
+    )
+
+
+def test_dry_run_help_names_what_it_covers() -> None:
+    group = typer.main.get_command(cli.app)
+    assert isinstance(group, click.Group)
+    (option,) = [p for p in group.commands["search"].params if "--dry-run" in p.opts]
+    assert getattr(option, "help", None) == (
+        "Print the resolved Matrix query (backend, endpoint, wire body) and "
+        "exit without sending it. A one-cabin Matrix search only, and --slice "
+        "needs --backend matrix; --format table or json."
+    )
+
+
+def test_readme_says_what_dry_run_covers() -> None:
+    assert (
+        "- `--dry-run` (`search`) — print the Matrix query a one-cabin Matrix search would "
+        "send, a round trip's included (backend, endpoint, wire body; `--format json` for one "
+        "document) and exit without sending it. Google Flights and multi-cabin searches, a "
+        "`--slice` search without `--backend matrix`, and a `--format` other than `table` or "
+        "`json`, are refused with exit 2 for now.\n"
+    ) in (_ROOT / "README.md").read_text(encoding="utf-8")

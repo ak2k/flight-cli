@@ -20,7 +20,7 @@ and label, and the label names the typed tokens, a repeated one once
 label is what it always was. `run_pp_for_search`
 reads consecutive queries with one `slice_index` as one leg: it concatenates
 their awards, joins and renders them as one leg, and writes one JSON entry per
-leg. The matched table keeps one row per first flight, date and pair of
+leg. The matched table keeps one row per flight chain, date and pair of
 airports (`_dedupe_per_leg`), so two connections that share a first flight and
 end at different airports each keep their row and award.
 
