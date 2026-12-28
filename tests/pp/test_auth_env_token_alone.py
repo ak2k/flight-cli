@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from typing import cast
+
 import anyio
 import httpx
 import pytest
@@ -92,3 +94,9 @@ def test_an_environment_access_token_no_header_can_carry_is_refused_unquoted(
 def test_a_stored_access_token_no_header_can_carry_is_refused_unquoted(token: str) -> None:
     auth_mod.save_tokens(auth_mod.Tokens(token, "", expires_at=4_000_000_000))
     assert _token_or_refusal() == _REFUSAL
+
+
+def test_a_stored_null_access_token_is_left_to_pointspath() -> None:
+    null = cast("str", None)
+    auth_mod.save_tokens(auth_mod.Tokens(null, "", expires_at=4_000_000_000))
+    assert auth_mod.get_valid_tokens().access_token == null
