@@ -100,3 +100,9 @@ def test_a_stored_null_access_token_is_left_to_pointspath() -> None:
     null = cast("str", None)
     auth_mod.save_tokens(auth_mod.Tokens(null, "", expires_at=4_000_000_000))
     assert auth_mod.get_valid_tokens().access_token == null
+
+
+@pytest.mark.parametrize("token", [None, 123, False, ["access"]], ids=repr)
+def test_a_stored_login_holding_no_token_and_no_expiry_is_refused(token: object) -> None:
+    auth_mod.save_tokens(auth_mod.Tokens(cast("str", token), "", expires_at=0))
+    assert "No refresh_token" in str(_token_or_refusal())

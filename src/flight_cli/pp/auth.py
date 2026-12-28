@@ -227,7 +227,9 @@ def get_valid_tokens() -> Tokens:
     PointsPath to judge. Raises PPAuthError if no tokens are available, the
     refresh fails, or the access token cannot be sent in a header."""
     t = stored_tokens()
-    if t.needs_refresh() and (t.expires_at or t.refresh_token):
+    # The store may hold null or another JSON type here, which is no token to send.
+    is_token = isinstance(cast("object", t.access_token), str)
+    if t.needs_refresh() and (t.expires_at or t.refresh_token or not is_token):
         t = refresh(t)
     # httpx quotes a header it refuses to send, and callers print its error, so
     # the token is refused here, unquoted. A stored one may be null, hence str().
