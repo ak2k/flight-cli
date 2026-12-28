@@ -108,15 +108,22 @@ def _meaning(token: str) -> str | None:
     return " ".join(p for p in (head, "not" if negated else "", clause) if p)
 
 
+# Only ASCII whitespace is trimmed or separates, so a non-ASCII space stays in its
+# routing token or extension code and leaves it unread.
+_ASCII_SPACE = "".join(ch for ch in map(chr, range(128)) if ch.isspace())
+_RE_ASCII_SPACES = re.compile(f"[{re.escape(_ASCII_SPACE)}]+")
+
+
 def decode_routing(routing: str) -> list[Line]:
-    """One `Line` per space-separated token of `routing`, in order. One pair of
-    brackets around the whole string, as Google's help page writes it, is
-    dropped. A string with no token yields one unread line."""
-    text = routing.strip()
+    """One `Line` per token of `routing`, in order; ASCII whitespace separates
+    tokens. One pair of brackets around the whole string, as Google's help page
+    writes it, is dropped. A string with no token yields one unread line."""
+    text = routing.strip(_ASCII_SPACE)
     # A bracket inside means the outer ones belong to tokens, as in `[F] X [F]`.
     if text[:1] == "[" and text[-1:] == "]" and not {"[", "]"} & set(text[1:-1]):
         text = text[1:-1]
-    return [Line(t, _meaning(t)) for t in text.split() or [routing]]
+    tokens = [t for t in _RE_ASCII_SPACES.split(text) if t]
+    return [Line(t, _meaning(t)) for t in tokens or [routing]]
 
 
 _COUNT = r"[0-9]{1,9}"
@@ -162,11 +169,6 @@ def _code_line(code: str) -> Line:
     # return, joining the keyword to its argument, and a newline would split the
     # code's line in two.
     return Line("".join(" " if ch.isspace() else ch for ch in code), meaning)
-
-
-# Only ASCII whitespace is trimmed, so a non-ASCII space at either end of a code
-# stays in it and leaves it unread.
-_ASCII_SPACE = "".join(ch for ch in map(chr, range(128)) if ch.isspace())
 
 
 def decode_extension(extension: str) -> list[Line]:
