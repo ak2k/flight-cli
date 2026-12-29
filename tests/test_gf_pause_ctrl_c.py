@@ -64,6 +64,7 @@ def test_stopping_the_drivers_ends_the_pause_before_a_refused_graph_is_read_agai
     worker = threading.Thread(target=_worker, daemon=True)
     worker.start()
     assert asleep.wait(_WOKEN_WITHIN_S), "the worker never paused"
+    assert fake.calls, "the first load never ran"
     gfb.stop_all_drivers()
     worker.join(_WOKEN_WITHIN_S)
     assert not worker.is_alive(), f"the pause outlasted the stop by {_WOKEN_WITHIN_S} s"

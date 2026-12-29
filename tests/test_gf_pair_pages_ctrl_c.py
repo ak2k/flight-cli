@@ -33,7 +33,7 @@ _PROBE = textwrap.dedent(
     google = _Google([(o, d) for o in METRO_MEMBERS["NYC"] for d in METRO_MEMBERS["LON"]])
     lock = threading.Lock()
     asked = 0
-    cancelled = threading.Event()
+    running, cancelled = threading.Event(), threading.Event()
 
     def say(line):
         os.write(1, (line + "\\n").encode())
@@ -46,6 +46,7 @@ _PROBE = textwrap.dedent(
         global asked
         if len(_codes(filters.flight_segments[0].departure_airport)) > 1:
             if moment == "combined" and not kw.get("cheapest"):
+                running.wait(120)  # a task cancelled before its first step runs no `finally`
                 interrupt()
                 cancelled.wait(120)
             return google(filters, **kw)
@@ -60,6 +61,7 @@ _PROBE = textwrap.dedent(
         return google(filters, **kw)
 
     async def matrix(*_a, **_kw):
+        running.set()
         try:
             await anyio.sleep_forever()
         finally:
