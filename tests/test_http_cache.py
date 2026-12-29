@@ -55,10 +55,9 @@ def test_matrix_error_envelope_is_not_cacheable() -> None:
 
 def test_an_error_key_that_is_not_an_object_is_refused_too() -> None:
     """The guard keys on the presence of `error`, not on its type. `client.py`'s
-    own raiser only fires on an `error` OBJECT, so a body carrying a bare string
-    or a null under that key is a shape we have never seen and cannot read as a
-    result — refusing it costs one refetch and keeps an unreadable body out of
-    the store."""
+    own raiser fires on any `error` but a null, and only after the transport has
+    decided what to store, so a string refused here is an error kept out of the
+    store. A null is a shape we have never seen; refusing it costs one refetch."""
     assert is_cacheable_body({"error": "not an object", "calendar": {"months": []}}) is False
     assert is_cacheable_body({"error": None}) is False
 

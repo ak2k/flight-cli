@@ -5692,11 +5692,13 @@ def _dry_run_matrix(
     cabins: int,
     slices: bool,
     output: str,
+    rps: float | None,
 ) -> None:
     """`search --dry-run`: print the one-cabin Matrix query without sending it.
 
     Only that route is covered; any other leaves with exit 2 and one line naming
-    it, so each later route can add its own. Nothing here opens a client."""
+    it, so each later route can add its own. Nothing here opens a client. A given
+    `--rps` is checked as the search checks it; config.toml is not read for one."""
     unsupported = (
         "--slice (multi-city or open-jaw)"
         if slices and backend != BACKEND_MATRIX
@@ -5721,6 +5723,8 @@ def _dry_run_matrix(
         case _:
             # Only --backend matrix, or auto on a Matrix-only flag, resolves to Matrix.
             raise AssertionError(backend)
+    if rps is not None:
+        _ = _resolve_rps(rps)
     body = to_wire(SpecificDateSearch(legs=legs, options=_matrix_options(opts))).as_json()
     match fmt:
         case "json":
@@ -13029,6 +13033,7 @@ def search(  # noqa: PLR0912, PLR0915 — one branch per flag that refuses or re
             cabins=len(cabins_tuple),
             slices=bool(slice_specs),
             output=output,
+            rps=rps,
         )
         return
 
@@ -14048,7 +14053,10 @@ def _print_award_lines(entries: list[dict[str, Any]]) -> None:
     """One stdout line a searched date: its departure (and return) date, then
     the programs with space on it, or `no award space`."""
     console.print()
-    console.print("[bold]Award space on the cheapest dates[/]")
+    if any(entry["return"] for entry in entries):
+        console.print("[bold]Award space on the cheapest dates, outbound flights only[/]")
+    else:
+        console.print("[bold]Award space on the cheapest dates[/]")
     for entry in entries:
         when = str(entry["departure"])
         if entry["return"]:

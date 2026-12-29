@@ -253,5 +253,24 @@ def test_readme_says_what_dry_run_covers() -> None:
         "send, a round trip's included (backend, endpoint, wire body; `--format json` for one "
         "document) and exit without sending it. Google Flights and multi-cabin searches, a "
         "`--slice` search without `--backend matrix`, and a `--format` other than `table` or "
-        "`json`, are refused with exit 2 for now.\n"
+        "`json`, are refused with exit 2 for now. A `--rps` that is not a usable rate is "
+        "refused with exit 2, as the search refuses it.\n"
     ) in (_ROOT / "README.md").read_text(encoding="utf-8")
+
+
+def test_dry_run_refuses_a_request_rate_the_matrix_search_refuses() -> None:
+    """The query is not printed as good to send with a flag that ends the real search."""
+    for rate in ("0", "-1", "nan"):
+        sent = _invoke(*_MATRIX, "--rps", rate)
+        assert (sent.exit_code, "Bad rps configuration" in sent.stderr) == (2, True), sent.output
+        for form in ([], ["--format", "json"]):
+            dry = _invoke(*_MATRIX, *form, "--rps", rate, "--dry-run")
+            assert (dry.exit_code, dry.stdout, dry.stderr) == (2, "", sent.stderr), (rate, form)
+    assert _invoke(*_MATRIX, "--rps", "0.5", "--dry-run").exit_code == 0
+
+
+def test_dry_run_refuses_an_uncovered_route_before_its_request_rate() -> None:
+    result = _invoke(*_BASE, "--backend", "gflight", "--rps", "0", "--dry-run")
+    assert result.exit_code == 2, result.output
+    assert "does not cover Google Flights searches" in result.stderr
+    assert "Bad rps configuration" not in result.stderr

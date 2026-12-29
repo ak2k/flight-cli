@@ -322,8 +322,10 @@ def _poll(w: Watch, last: _Seen | None) -> tuple[str, _Seen | None]:
 
 @watch_app.command("run")
 def watch_run() -> None:
-    """Price each saved watch once and print a line each, with the change since the last
-    run; the lowest fares are saved in `watches-seen.json`, nothing is sent."""
+    """Price each saved watch once and print a line each, with the change since the last run.
+
+    The lowest fares are saved in `watches-seen.json`; nothing is sent.
+    """
     stored = _load()
     seen = _load_seen() if stored else {}
     fares: dict[str, _Seen] = {}

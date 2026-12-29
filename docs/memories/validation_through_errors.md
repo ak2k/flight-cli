@@ -27,10 +27,13 @@ inside the response body. The HTTP client doesn't catch them; we have to.
 
 ```python
 def _raise_if_api_error(data: dict) -> None:
-    err = data.get("error")
-    if isinstance(err, dict) and ("message" in err or "code" in err):
+    if data.get("error") is not None:
         raise MatrixApiError(...)
 ```
+
+It raises for every `error` that is not null, whatever its shape. A non-empty
+string is the message, and an error with no message of its own reads
+`unknown error`.
 
 ## Errors you'll actually see
 
