@@ -87,14 +87,16 @@ def _status_error(e: httpx.HTTPStatusError) -> MatrixHttpError:
 
 def _raise_if_api_error(data: dict[str, Any]) -> None:
     err_raw = data.get("error")
-    if isinstance(err_raw, dict) and ("message" in err_raw or "code" in err_raw):
-        err = cast("dict[str, Any]", err_raw)
-        raise MatrixApiError(
-            message=err.get("message", "unknown error"),
-            kind=err.get("type") or err.get("status") or "unknown",
-            request_id=data.get("id"),
-            raw=data,
-        )
+    if err_raw is None:
+        return
+    err = cast("dict[str, Any]", err_raw) if isinstance(err_raw, dict) else {}
+    said = err_raw if isinstance(err_raw, str) and err_raw else "unknown error"
+    raise MatrixApiError(
+        message=err.get("message", said),
+        kind=err.get("type") or err.get("status") or "unknown",
+        request_id=data.get("id"),
+        raw=data,
+    )
 
 
 class MatrixShapeError(RuntimeError):
@@ -342,7 +344,7 @@ class MatrixClient:
     ) -> dict[str, Any] | httpx.HTTPStatusError:
         """GET, returning an HTTP error status rather than raising it, as
         `_post_once` does. A body that is not an object is a `MatrixShapeError`
-        and an error object is a `MatrixApiError`, as `_post` refuses them."""
+        and any non-null `error` is a `MatrixApiError`, as `_post` refuses them."""
         try:
             data = await self._http.get_json(url, params=params)
         except httpx.HTTPStatusError as e:
@@ -386,7 +388,8 @@ class MatrixClient:
         ('no such airport'); any other HTTP error status is raised as
         `MatrixHttpError`, and network errors propagate, so callers can
         distinguish 'doesn't exist' from 'lookup is broken'. An answer the
-        model refuses is a `MatrixShapeError`."""
+        model refuses is a `MatrixShapeError`, and an answer with a non-null
+        `error` is a `MatrixApiError`."""
         url = f"{BASE}/v1/locationTypes/airportOrMultiAirportCity/locationCodes/{code.upper()}"
         params = {"key": self._api_key}
         data = await self._get_once(url, params)

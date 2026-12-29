@@ -394,8 +394,7 @@ class PPClient:
         # parses; only an answer that lists programs may replace the catalog
         # every search reads.
         if info.pricingInfos:
-            PRICING_CACHE.parent.mkdir(parents=True, exist_ok=True)
-            PRICING_CACHE.write_text(r.text)
+            _write_cache(PRICING_CACHE, r.text)
         return info
 
     async def extension_config(self, *, force_refresh: bool = False) -> dict[str, Any]:
@@ -423,8 +422,7 @@ class PPClient:
                 endpoint="/api/extension-config",
                 status=r.status_code,
             )
-        EXT_CONFIG_CACHE.parent.mkdir(parents=True, exist_ok=True)
-        EXT_CONFIG_CACHE.write_text(r.text)
+        _write_cache(EXT_CONFIG_CACHE, r.text)
         return cast("_JsonDict", config)
 
 
@@ -439,6 +437,16 @@ def _cached_json(path: Path, ttl_secs: float) -> Any:
     # not UTF-8, nesting deeper than the decoder's stack.
     except Exception:  # noqa: BLE001 — a cache read must never fail a request
         return None
+
+
+def _write_cache(path: Path, text: str) -> None:
+    """Write `text` to the cache file, making its directory. A write that fails
+    is logged and skipped: a cache write must never fail a request."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    except OSError as e:
+        log.debug("pp_cache_write_failed", path=str(path), error=str(e))
 
 
 # Match `enable<AirlineName>` exactly, or `enable<AirlineName>V<digits>` (the

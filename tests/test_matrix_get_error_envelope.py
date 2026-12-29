@@ -5,7 +5,9 @@ locations, so `flight airport` printed "No matches." and exited 0."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from datetime import date
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import anyio
 import httpx
@@ -15,13 +17,15 @@ from typer.testing import CliRunner
 
 from flight_cli import cli
 from flight_cli.client import MatrixApiError, MatrixClient, MatrixShapeError
+from flight_cli.domain import Leg, SpecificDateSearch
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
-    from pathlib import Path
 
 _KEY = "AIzaSyTestKeyNotReal0123456789"
-_ENVELOPE = {"error": {"code": 500, "message": "Internal error encountered.", "status": "INTERNAL"}}
+_ENVELOPE: dict[str, Any] = {
+    "error": {"code": 500, "message": "Internal error encountered.", "status": "INTERNAL"}
+}
 
 
 def _client(tmp_path: Path) -> MatrixClient:
@@ -81,3 +85,77 @@ def test_the_airport_command_fails_on_an_error_object_instead_of_printing_no_mat
     shown = " ".join(result.output.split())
     assert (result.exit_code, "No matches." in shown) == (1, False), shown
     assert "Internal error encountered." in shown, shown
+
+
+@pytest.mark.parametrize("method", ["get", "post"])
+@pytest.mark.parametrize(
+    ("error", "outcome"),
+    [
+        ("backend [/x] busy", "MatrixApiError (unknown): backend [/x] busy"),
+        ({"details": []}, "MatrixApiError (unknown): unknown error"),
+        ({}, "MatrixApiError (unknown): unknown error"),
+    ],
+    ids=["string", "object-without-message-or-code", "empty-object"],
+)
+def test_an_error_that_is_not_a_well_formed_object_raises_a_matrix_api_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, method: str, error: object, outcome: str
+) -> None:
+    search = SpecificDateSearch(legs=(Leg.of("JFK", "LHR", date(2027, 3, 1)),))
+    calls: dict[str, Callable[[MatrixClient], Awaitable[object]]] = {
+        "get": lambda c: c.airports("JFK"),
+        "post": lambda c: c.execute(search),
+    }
+    monkeypatch.setitem(_ENVELOPE, "error", error)
+    assert _outcome(tmp_path, calls[method]) == outcome
+    # A null error is no error: the answer is read as it was.
+    monkeypatch.setitem(_ENVELOPE, "error", None)
+    assert _outcome(tmp_path, calls[method]).startswith("answered ")
+
+
+@pytest.mark.parametrize(
+    ("error", "outcome"),
+    [
+        (["busy"], "MatrixApiError (unknown): unknown error"),
+        (503, "MatrixApiError (unknown): unknown error"),
+        (False, "MatrixApiError (unknown): unknown error"),
+        ("", "MatrixApiError (unknown): unknown error"),
+        ({"type": "input"}, "MatrixApiError (input): unknown error"),
+    ],
+    ids=["list", "number", "boolean", "empty-string", "object-with-a-type-alone"],
+)
+def test_any_other_non_null_error_raises_a_matrix_api_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error: object, outcome: str
+) -> None:
+    monkeypatch.setitem(_ENVELOPE, "error", error)
+    assert _outcome(tmp_path, lambda c: c.airports("JFK")) == outcome
+
+
+def test_the_client_docstrings_say_what_an_error_answer_raises() -> None:
+    lookup = " ".join((MatrixClient.airport.__doc__ or "").split())
+    assert "an answer with a non-null `error` is a `MatrixApiError`" in lookup, lookup
+    get = " ".join((MatrixClient._get_once.__doc__ or "").split())  # pyright: ignore[reportPrivateUsage]  # the docstring is what is pinned
+    assert "any non-null `error` is a `MatrixApiError`" in get, get
+
+
+@pytest.mark.parametrize(
+    ("note", "sentence"),
+    [
+        (
+            "validation_through_errors.md",
+            "It raises for every `error` that is not null, whatever its shape.",
+        ),
+        (
+            "wire_format_quirks.md",
+            "It raises for every `error` that is not null, a string or an empty object included.",
+        ),
+    ],
+    ids=["validation-through-errors", "wire-format-quirks"],
+)
+def test_the_notes_say_every_non_null_error_raises(note: str, sentence: str) -> None:
+    text = (Path(__file__).parents[1] / "docs" / "memories" / note).read_text()
+    assert sentence in " ".join(text.split())
+
+
+def test_the_cache_test_says_which_error_the_client_lets_through() -> None:
+    text = (Path(__file__).parent / "test_http_cache.py").read_text()
+    assert "own raiser fires on any `error` but a null" in " ".join(text.split())
