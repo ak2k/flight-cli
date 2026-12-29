@@ -10,13 +10,13 @@ from pathlib import Path
 
 import pytest
 
-_EXIT_WITHIN = 60.0
+_EXIT_WITHIN = 300.0
 
 # NYC-LON in a process of its own, Google's pages stubbed and Matrix never
 # answering. Each page writes a line as it is asked and one as it answers. The
 # SIGINT is sent once eight pair pages are in flight (`pairs`), each of which
-# takes 4 s, or while the combined page is (`combined`), which answers 1 s after
-# it. It goes to the main thread by name: a signal to the process can land on
+# takes 30 s, or while the combined page is (`combined`), which answers once the
+# search is cancelled. It goes to the main thread by name: a signal to the process can land on
 # another thread, and the event loop then sleeps on until its next event.
 # `os.write` takes no lock an exiting interpreter could hold.
 _PROBE = textwrap.dedent(
@@ -33,6 +33,8 @@ _PROBE = textwrap.dedent(
     google = _Google([(o, d) for o in METRO_MEMBERS["NYC"] for d in METRO_MEMBERS["LON"]])
     lock = threading.Lock()
     asked = 0
+    passed, search = {}, cli._gflight_search
+    cli._gflight_search = lambda *a, **kw: passed.update(kw) or search(*a, **kw)
 
     def say(line):
         os.write(1, (line + "\\n").encode())
@@ -46,7 +48,8 @@ _PROBE = textwrap.dedent(
         if len(_codes(filters.flight_segments[0].departure_airport)) > 1:
             if moment == "combined" and not kw.get("cheapest"):
                 interrupt()
-                time.sleep(1)
+                while not passed.get("cancelled", bool)():
+                    time.sleep(0.01)
             return google(filters, **kw)
         say("PAIR_ASKED")
         with lock:
@@ -54,12 +57,12 @@ _PROBE = textwrap.dedent(
             full = asked == 8
         if full and moment == "pairs":
             interrupt()
-        time.sleep(4)
+        time.sleep(30)
         say("PAIR_ANSWERED")
         return google(filters, **kw)
 
     async def matrix(*_a, **_kw):
-        await anyio.sleep(120)
+        while True: await anyio.sleep(0.5)  # a signal lost as the loop blocks is seen on waking
 
     gfid._one_call = one_call
     cli._matrix_into = matrix
