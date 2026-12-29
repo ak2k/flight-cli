@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import signal
 import threading
-import time
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -563,6 +562,7 @@ def test_a_missing_pair_page_keeps_the_combined_pages_cap(monkeypatch: pytest.Mo
 def test_a_ctrl_c_does_not_wait_for_the_pages_in_flight() -> None:
     held = threading.Event()
     asked: list[int] = []
+    finished: list[int] = []
     # A run started in the background inherits SIGINT ignored.
     before = signal.signal(signal.SIGINT, signal.default_int_handler)
 
@@ -570,12 +570,12 @@ def test_a_ctrl_c_does_not_wait_for_the_pages_in_flight() -> None:
         asked.append(i)
         signal.pthread_kill(threading.main_thread().ident or 0, signal.SIGINT)
         held.wait(30)
+        finished.append(i)
 
-    began = time.monotonic()
     try:
         with pytest.raises(KeyboardInterrupt):
             cli._on_threads(work, 5, workers=1)
-        assert time.monotonic() - began < 10
+        assert not finished
     finally:
         signal.signal(signal.SIGINT, before)
         held.set()
