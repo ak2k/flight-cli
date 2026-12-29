@@ -15,8 +15,8 @@ _EXIT_WITHIN = 300.0
 # NYC-LON in a process of its own, Google's pages stubbed and Matrix never
 # answering. Each page writes a line as it is asked and one as it answers. The
 # SIGINT is sent once eight pair pages are in flight (`pairs`), each of which
-# takes 120 s, or while the combined page is (`combined`), which answers after
-# it. It goes to the main thread by name: a signal to the process can land on
+# takes 120 s, or while the combined page is (`combined`), which answers once the
+# search is cancelled. It goes to the main thread by name: a signal to the process can land on
 # another thread, and the event loop then sleeps on until its next event.
 # `os.write` takes no lock an exiting interpreter could hold.
 _PROBE = textwrap.dedent(
@@ -33,7 +33,8 @@ _PROBE = textwrap.dedent(
     google = _Google([(o, d) for o in METRO_MEMBERS["NYC"] for d in METRO_MEMBERS["LON"]])
     lock = threading.Lock()
     asked = 0
-    running, cancelled = threading.Event(), threading.Event()
+    passed, search = {}, cli._gflight_search
+    cli._gflight_search = lambda *a, **kw: passed.update(kw) or search(*a, **kw)
 
     def say(line):
         os.write(1, (line + "\\n").encode())
@@ -46,9 +47,9 @@ _PROBE = textwrap.dedent(
         global asked
         if len(_codes(filters.flight_segments[0].departure_airport)) > 1:
             if moment == "combined" and not kw.get("cheapest"):
-                running.wait(120)  # a task cancelled before its first step runs no `finally`
                 interrupt()
-                cancelled.wait(120)
+                while not passed.get("cancelled", bool)():
+                    time.sleep(0.01)
             return google(filters, **kw)
         say("PAIR_ASKED")
         with lock:
@@ -61,11 +62,8 @@ _PROBE = textwrap.dedent(
         return google(filters, **kw)
 
     async def matrix(*_a, **_kw):
-        running.set()
-        try:
-            await anyio.sleep_forever()
-        finally:
-            cancelled.set()
+        while True:  # a signal just before the loop blocks is seen when it next wakes
+            await anyio.sleep(0.5)
 
     gfid._one_call = one_call
     cli._matrix_into = matrix
