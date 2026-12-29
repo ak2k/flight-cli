@@ -144,7 +144,8 @@ its own leg, so the return carries exactly the codes the CLI gave it.
 All input validation errors arrive as `{"error": {"message": ..., "type": "input"}}`
 inside a 200 response. The HTTP layer doesn't see them; `_raise_if_api_error`
 in client.py catches and re-raises as `MatrixApiError` with the message
-intact. **Don't skip this check** — quietly-empty responses are a real
+intact. It raises for every `error` that is not null, a string or an empty
+object included. **Don't skip this check** — quietly-empty responses are a real
 failure mode otherwise.
 
 ## Calendar `solutionCount: 0` can mean three different things
