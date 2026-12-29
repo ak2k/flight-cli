@@ -398,6 +398,13 @@ class _SharedThrottleLadder:
             if network:
                 self._net.refill()
 
+    def refill_network(self) -> None:
+        """Return the connection retries alone, for a call that met a connection
+        failure and ended in a typed refusal: the request reached Google and a
+        reply came back. A refusal is no evidence that the wall lifted."""
+        with self._lock:
+            self._net.refill()
+
     def stand_down(self) -> None:
         """Give up ownership without a verdict — for a worker leaving the ladder
         by some other door (a shape error, a consent wall).
@@ -2640,7 +2647,7 @@ def _read_search_page(
             log.debug("Google Flights' search page did not read (%s); reading it again", e)
 
 
-def retry_throttled[T](  # noqa: PLR0915 — one arm per retry policy, each with its own budget
+def retry_throttled[T](  # noqa: PLR0912, PLR0915 — one arm per retry policy, each with its own budget
     call: Callable[[], T], *, retry_empty: bool = True
 ) -> T:
     """Run a GF call under the retry policies below (see the constants above);
@@ -2668,6 +2675,10 @@ def retry_throttled[T](  # noqa: PLR0915 — one arm per retry policy, each with
       of the shared ladder, whose round the call gives up before each pause;
       the pauses come out of the search's window (`_Escalation.pause`), so a
       search of many pages waits 8 s at most.
+
+    A call that met a connection failure and ends in a typed refusal gives back
+    the connection retries, as a success does, and not the throttle's rungs: a
+    refusal is a reply. Where no reply came back, nothing is given back.
 
     Both budgets come from ONE ladder object, bound here for the whole call:
     the fan-out's when there is one, otherwise this call's own. Inside a
@@ -2720,6 +2731,8 @@ def retry_throttled[T](  # noqa: PLR0915 — one arm per retry policy, each with
                 backoff = ladder.throttled(final=final)
                 if final or backoff is None:
                     _forget_cookies()
+                    if met_network:
+                        ladder.refill_network()
                     raise
                 log.debug(
                     "gflight throttled; backoff %.1fs (budget %d)",
@@ -2739,6 +2752,8 @@ def retry_throttled[T](  # noqa: PLR0915 — one arm per retry policy, each with
                     server_errors > len(_SERVER_ERROR_PAUSES_S)
                     or wall_attempts > _THROTTLE_RETRY_ATTEMPTS
                 ):
+                    if met_network:
+                        ladder.refill_network()
                     raise
                 # Not probing the wall while it pauses, so a sibling parked on a
                 # round this call owns retries now rather than after the pause.
@@ -2750,6 +2765,12 @@ def retry_throttled[T](  # noqa: PLR0915 — one arm per retry policy, each with
                 log.debug("%s; reading the page again in %.0fs", e, pause)
                 time.sleep(pause)
                 continue
+            except GfBackendError:
+                # Every other typed refusal. A call that could not connect never
+                # gets here: its `GfTransportError` is raised by the transport arm above.
+                if met_network:
+                    ladder.refill_network()
+                raise
             ladder.succeeded(network=met_network)
             if result or not retry_empty:
                 return result
