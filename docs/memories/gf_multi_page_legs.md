@@ -86,7 +86,9 @@ there, so only the combined page reads it.
   (`_further_board`). A stop leaves every pair unasked.
 - Pair pages are read 8 at a time (`GF_PAIR_WORKERS`) on rung 1. One
   `shared_throttle_ladder` and one pause window cover the whole search, so the
-  pairs get what the combined pages and their tabs left of the ladder. Chrome reads them
+  pairs get what the combined pages and their tabs left of the ladder. A page
+  that ends in a typed refusal gives back the connection retries its call used,
+  and not the throttle's rungs. Chrome reads them
   one at a time, because a session belongs to its thread and two cannot hold
   the profile; `auto` moves the pages a throttle left there. Measured on another
   machine outside the ladder: 19 pages in 2.2 s with 8 workers, no throttle in

@@ -68,6 +68,38 @@ def test_an_empty_calendar_offers_the_fast_google_grid(
     assert "flight calendar --fast" in advice
 
 
+@pytest.mark.parametrize(
+    "refused",
+    [
+        pytest.param(("--currency", "EUR"), id="currency"),
+        pytest.param(("--routing", "[F* X F*]"), id="matrix-only-routing"),
+        # A one-way, so `--gf-transport http` renders through the grid weave.
+        pytest.param(("--one-way", "--no-airport-changes"), id="weave"),
+    ],
+)
+def test_an_empty_calendar_offers_no_fast_grid_that_would_refuse_the_search(
+    monkeypatch: pytest.MonkeyPatch, refused: tuple[str, ...]
+) -> None:
+    _serve_empty(monkeypatch)
+    route = [*_ROUTE, *refused, "--no-cache"]
+    fast = CliRunner().invoke(cli.app, [*route, "--fast"], env={"COLUMNS": "200"})
+    assert fast.exit_code == 1, fast.output
+    assert "Run without --fast for Matrix." in " ".join(fast.stderr.split())
+    result = CliRunner().invoke(cli.app, [*route, "--gf-transport", "http"], env={"COLUMNS": "200"})
+    assert result.exit_code == 0, result.output
+    advice = " ".join(result.stdout.split())
+    assert "Calendar empty." in advice
+    assert "flight search" in advice
+    assert "--fast" not in advice
+    # Only the price graph, `--fast` by default, takes this filter: still offered over http.
+    bounded = [*_ROUTE, "--ext", "MAXDUR 8:00", "--gf-transport", "http", "--no-cache"]
+    offered = CliRunner().invoke(cli.app, bounded, env={"COLUMNS": "200"})
+    assert "flight calendar --fast" in " ".join(offered.stdout.split()), offered.output
+    memo = Path(__file__).parents[1] / "docs" / "memories" / "wire_format_quirks.md"
+    said = "Where `flight calendar --fast` refuses the search, the message leaves the `--fast` "
+    assert said + "clause out." in " ".join(memo.read_text().split())
+
+
 def test_the_brownout_memo_quotes_the_fast_grid_advice() -> None:
     memo = Path(__file__).parents[1] / "docs" / "memories" / "wire_format_quirks.md"
     text = " ".join(memo.read_text().split())

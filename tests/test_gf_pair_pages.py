@@ -864,6 +864,29 @@ def test_a_throttled_tab_and_the_pairs_after_it_spend_one_ladder(
     assert env["complete"] is False
 
 
+def test_resets_on_a_page_google_then_refused_leave_the_next_page_its_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An HTTP status is an answer, so the resets before it do not count against
+    the network for the page after it."""
+    reset = gfid._RetryableTransportError("connection reset by peer")
+    met = {
+        _HALVES[0]: iter([reset, reset, GfUpstreamStatusError(503)]),
+        _HALVES[1]: iter([reset]),
+    }
+    google = _Google(
+        [(o, "LAX") for o in _EAST],
+        refuse=lambda page: next(met[page], None) if page in met else None,
+    )
+    how = (*_ENVELOPE, "--gf-transport", "http")
+    result = _search(monkeypatch, google, ",".join(_EAST), "LAX", *how)
+    assert result.exit_code == 0, result.output
+    env = _envelope_of(result)
+    assert len([r for c in env["results"] for r in c["rows"]]) == len(_EAST)
+    assert [p for p, _ in google.calls[:5]] == [_HALVES[0]] * 3 + [_HALVES[1]] * 2
+    assert env["complete"] is False
+
+
 def test_a_failed_combined_page_leaves_its_tabs_room_to_the_next(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
