@@ -15,12 +15,20 @@ import contextlib
 import contextvars
 import threading
 import time
+from pathlib import Path
 from typing import Any, ClassVar, cast, override
 
 import pytest
 
 from flight_cli import _gflight_ids
-from flight_cli._gf_errors import GfPageShapeError, GfThrottledError, GfTransportError
+from flight_cli._gf_errors import (
+    GfBackendError,
+    GfPageShapeError,
+    GfSearchServerError,
+    GfThrottledError,
+    GfTransportError,
+    GfUpstreamStatusError,
+)
 from flight_cli._gflight_ids import _is_consent_page, _is_page_throttled, _is_throttle_block
 
 # A genuine RPC throttle body: HTTP 200 wrapper with a code-13 ErrorResponse.
@@ -280,6 +288,89 @@ def test_a_success_refills_the_network_only_for_the_worker_that_met_it() -> None
     assert ladder.transport_failed() is None, "a sibling's success refilled someone else's socket"
     ladder.succeeded(network=True)
     assert ladder.transport_failed() is not None, "the worker that met it got no rungs back"
+
+
+def _call_meeting(*met: Exception) -> None:
+    """`retry_throttled` over a call that raises `met` in turn, the last one for good."""
+    faults = list(met)
+
+    def call() -> object:
+        raise faults.pop(0) if len(faults) > 1 else faults[0]
+
+    _gflight_ids.retry_throttled(call)
+
+
+_RESET = _gflight_ids._RetryableTransportError("connection reset by peer")
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        pytest.param(GfUpstreamStatusError(503), id="status"),
+        pytest.param(GfSearchServerError(13), id="server-error"),
+        pytest.param(GfThrottledError("rate-limited"), id="throttle"),
+    ],
+)
+def test_a_refusal_after_resets_gives_back_the_connection_retries_alone(
+    refusal: GfBackendError,
+) -> None:
+    """A refusal is a reply, so the network answered. The wall is not given back:
+    a refusal is no evidence that it lifted."""
+    with _gflight_ids.shared_throttle_ladder():
+        bound = _gflight_ids._fanout_ladder.get()
+        assert bound is not None, "the scope should have bound a ladder"
+        while bound.throttled() is not None:
+            pass
+        with pytest.raises(type(refusal)):
+            _call_meeting(_RESET, _RESET, refusal)
+        assert bound.transport_failed() is not None, "the connection retries stayed spent"
+        assert bound.throttled() is None, "a refusal gave the throttle budget back"
+
+
+@pytest.mark.parametrize(
+    "met",
+    [
+        pytest.param((GfUpstreamStatusError(503),), id="no-connection-failure"),
+        pytest.param((_RESET, _RESET, ValueError("odd")), id="untyped-error"),
+    ],
+)
+def test_the_connection_retries_stay_spent_without_a_refusal_after_resets(
+    met: tuple[Exception, ...],
+) -> None:
+    """A call that met no connection failure says nothing about a sibling's
+    socket, and an untyped error is no reply."""
+    with _gflight_ids.shared_throttle_ladder():
+        bound = _gflight_ids._fanout_ladder.get()
+        assert bound is not None, "the scope should have bound a ladder"
+        last = met[-1]
+        bound.transport_failed()
+        bound.transport_failed()
+        if len(met) > 1:
+            bound.succeeded(network=True)
+        else:
+            assert bound.transport_failed() is None
+        with pytest.raises(type(last)):
+            _call_meeting(*met)
+        assert bound.transport_failed() is None, "the connection retries were given back"
+
+
+def test_the_docs_say_a_refusal_gives_back_the_connection_retries_alone() -> None:
+    root = Path(__file__).resolve().parents[1]
+    said = {
+        "gf_multi_page_legs.md": (
+            "A page that ends in a typed refusal gives back the connection retries its call "
+            "used, and not the throttle's rungs."
+        ),
+        "gf_throttle_ladder.md": (
+            "A typed refusal is a reply as well: a call that met a connection failure and "
+            "ends in one gives back the connection retries, and not the wall's rungs."
+        ),
+    }
+    for name, sentence in said.items():
+        text = " ".join((root / "docs" / "memories" / name).read_text().split())
+        assert sentence in text, name
+    doc = " ".join((_gflight_ids.retry_throttled.__doc__ or "").split())
+    assert "ends in a typed refusal gives back the connection retries" in doc
 
 
 class _RacingInt(int):
