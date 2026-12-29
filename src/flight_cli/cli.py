@@ -2823,6 +2823,7 @@ def _run_calendar_enriched(
             sd=sd,
             ed=ed,
             round_trip=len(search.legs) == _ROUND_TRIP_LEGS,
+            offer_fast=_fast_grid_takes(search, origins=origins, dests=dests),
         )
         _emit_urls(search, matrix_url=matrix_url, google_url=google_url)
 
@@ -2974,11 +2975,32 @@ def _write_matrix_calendar(
                 sd=sd,
                 ed=ed,
                 round_trip=len(search.legs) == _ROUND_TRIP_LEGS,
+                offer_fast=_fast_grid_takes(search, origins=origins, dests=dests),
             )
             _emit_urls(search, matrix_url=matrix_url, google_url=google_url)
 
         _deliver_calendar(_write_answer)
     _say_unpriced(res, search)
+
+
+def _fast_grid_takes(
+    search: CalendarSearch, *, origins: tuple[str, ...], dests: tuple[str, ...]
+) -> bool:
+    """Whether `flight calendar --fast` serves this search on its default transport,
+    Chrome's price graph. The advice beside an empty calendar names no transport, so
+    this run's own `--gf-transport` does not change the answer."""
+    return (
+        _grid_branch_blocker(
+            search,
+            json_out=False,
+            one_way=len(search.legs) != _ROUND_TRIP_LEGS,
+            origins=origins,
+            dests=dests,
+            fast=True,
+            graph=True,
+        )
+        is None
+    )
 
 
 def _default_graph_blocker(
@@ -5413,6 +5435,7 @@ def _render_calendar(
     sd: date,
     ed: date,
     round_trip: bool,
+    offer_fast: bool = True,
 ) -> None:
     """Render the lowest-fare grid. `round_trip` decides whether the trip-LENGTH
     dimension exists at all: `wire._set_trip_length` attaches `layover` only when
@@ -5420,13 +5443,16 @@ def _render_calendar(
     and Matrix never sent any. Showing the columns anyway prints a wall of '—'
     under a duration range the backend never saw.
 
+    `offer_fast` is False where `flight calendar --fast` refuses the search, and the
+    advice for an empty calendar then leaves that command out.
+
     The priced days it prints are kept in `_table_days` for `--awards`."""
     _table_days[:] = _calendar_envelope_rows(res, sd=sd, ed=ed)
     if res.solution_count == 0 or not res.priced_days:
         console.print(
-            "[yellow]Calendar empty.[/] Matrix's calendar mode "
-            "brownouts regularly; retry, use [bold]flight calendar --fast[/] "
-            "for Google's date grid, or [bold]flight search[/] for a single date."
+            "[yellow]Calendar empty.[/] Matrix's calendar mode brownouts regularly; retry, "
+            + ("use [bold]flight calendar --fast[/] for Google's date grid, " if offer_fast else "")
+            + "or [bold]flight search[/] for a single date."
         )
         return
     # Matrix chose the whole price string. This line parses markup and so does
