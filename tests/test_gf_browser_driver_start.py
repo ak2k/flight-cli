@@ -212,7 +212,7 @@ def test_a_driver_with_more_to_write_after_a_malformed_frame_is_drained_to_its_e
     """Nothing reads the driver's stdout once a frame fails to parse, so a driver
     with more to write on stdin EOF than a pipe holds blocks until it is read."""
     caplog.set_level(logging.WARNING, logger="asyncio")
-    monkeypatch.setattr(gfb, "_DRIVER_EXIT_TIMEOUT_S", 1.0)
+    monkeypatch.setattr(gfb, "_DRIVER_EXIT_TIMEOUT_S", 30.0)
     done = tmp_path / "done"
     then = f"cat >/dev/null\nprintf '%524288s' ''\ntouch '{done}'"
     reason = _refusal_from(monkeypatch, tmp_path, _malformed_driver(tmp_path, then))

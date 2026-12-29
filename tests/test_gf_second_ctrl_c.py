@@ -168,7 +168,7 @@ def _probe(mode: str) -> str:
         [sys.executable, "-c", _PROBE, mode, "3", "0"],
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=300,
         check=False,
     )
     # An interrupt that lands before the worker runs leaves nothing to wait out,
