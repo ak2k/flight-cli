@@ -563,18 +563,20 @@ def test_a_ctrl_c_does_not_wait_for_the_pages_in_flight() -> None:
     held = threading.Event()
     asked: list[int] = []
     finished: list[int] = []
+    waiting = threading.Event()
     # A run started in the background inherits SIGINT ignored.
     before = signal.signal(signal.SIGINT, signal.default_int_handler)
 
     def work(i: int) -> None:
         asked.append(i)
+        waiting.wait(30)
         signal.pthread_kill(threading.main_thread().ident or 0, signal.SIGINT)
         held.wait(30)
         finished.append(i)
 
     try:
         with pytest.raises(KeyboardInterrupt):
-            cli._on_threads(work, 5, workers=1)
+            cli._on_threads(work, 5, workers=1, cancelled=lambda: bool(waiting.set()))
         assert not finished
     finally:
         signal.signal(signal.SIGINT, before)
