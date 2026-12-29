@@ -1061,6 +1061,31 @@ def test_the_pointspath_expiry_is_the_token_that_answered_after_a_refresh_on_401
     )
 
 
+def test_pointspath_passes_an_access_token_alone_saying_its_expiry_is_unknown(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers["authorization"])
+        return httpx.Response(200, json={"pricingInfos": []})
+
+    monkeypatch.setenv("PP_ACCESS_TOKEN", _PP_ACCESS)
+    monkeypatch.setattr(pp_client, "PRICING_CACHE", world.tmp / "pp_pricing.json")
+    monkeypatch.setattr(_doctor, "PPClient", _real_pp(answer))
+    c = _by_id(_run())["pointspath"]
+    assert (c.status, c.detail) == (
+        "pass",
+        "token expiry unknown; pricing-info lists 0 programs",
+    )
+    assert sent == [f"Bearer {_PP_ACCESS}"]
+    doc = (pathlib.Path(__file__).parents[1] / "docs/memories/doctor.md").read_text()
+    assert (
+        "(refreshed if stale; a token of unknown expiry with no refresh token is sent as it is)"
+        in doc
+    )
+
+
 def _real_pp(
     answer: Callable[[httpx.Request], httpx.Response],
 ) -> Callable[[pp_auth.Tokens], pp_client.PPClient]:
@@ -1233,13 +1258,13 @@ def test_an_unknown_key_query_value_is_redacted(world: World) -> None:
 
 
 @pytest.mark.parametrize("fmt", ["table", "json"])
-@pytest.mark.parametrize(("where", "code"), [("pp.json", 0), ("SEATS_AERO_API_KEY", 1)])
+@pytest.mark.parametrize("where", ["pp.json", "SEATS_AERO_API_KEY"])
 def test_a_credential_utf8_cannot_encode_still_gets_every_check_reported(
-    world: World, monkeypatch: pytest.MonkeyPatch, where: str, code: int, fmt: str
+    world: World, monkeypatch: pytest.MonkeyPatch, where: str, fmt: str
 ) -> None:
     """`json.loads` keeps an escaped lone surrogate, and the environment decodes
-    a byte that is not UTF-8 into one. The fake PointsPath client never sends
-    its token; seats.aero's cannot, and fails."""
+    a byte that is not UTF-8 into one. No header can carry either credential, so
+    its check fails."""
     if where == "pp.json":
         stored = json.loads(pp_auth.TOKENS_PATH.read_text())
         stored["access_token"] = _PP_ACCESS + "\ud800"
@@ -1250,7 +1275,7 @@ def test_a_credential_utf8_cannot_encode_still_gets_every_check_reported(
     assert result.exception is None or isinstance(result.exception, SystemExit), repr(
         result.exception
     )
-    assert result.exit_code == code, result.output
+    assert result.exit_code == 1, result.output
     assert "Traceback" not in result.output
     if fmt == "json":
         assert [c["id"] for c in json.loads(result.stdout)["checks"]] == list(_doctor.CHECK_IDS)
