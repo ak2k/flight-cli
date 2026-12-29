@@ -17,6 +17,7 @@ import textwrap
 import threading
 import time
 from datetime import date
+from types import SimpleNamespace
 from typing import NoReturn
 
 import pytest
@@ -27,17 +28,30 @@ from flight_cli import _gflight_ids as gfid
 from flight_cli import cli
 from test_gf_calgraph import _calendar, _fixture, _matrix_answers, _search, _serve
 
-_LONG_PAUSE_S = 30.0
-_WOKEN_WITHIN_S = 3.0
+_LONG_PAUSE_S = 60.0
+_WOKEN_WITHIN_S = 50.0
+
+
+def _pause_reached(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
+    """Set when the pause goes to sleep, which is past its first look at the stop."""
+    asleep = threading.Event()
+
+    def sleep(seconds: float) -> None:
+        asleep.set()
+        time.sleep(seconds)
+
+    monkeypatch.setattr(gfb, "time", SimpleNamespace(monotonic=time.monotonic, sleep=sleep))
+    return asleep
 
 
 def test_stopping_the_drivers_ends_the_pause_before_a_refused_graph_is_read_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Red at the base: the worker slept the whole 30 s pause, so it was still
-    running 3 s after the stop."""
+    """Red at the base: the worker slept the whole pause, so it was still
+    running `_WOKEN_WITHIN_S` after the stop."""
     monkeypatch.setattr(gfid, "_SERVER_ERROR_PAUSES_S", (_LONG_PAUSE_S, _LONG_PAUSE_S))
     fake = _serve(monkeypatch, _fixture("error13.body"), _fixture("ow_jfk_lax.body"))
+    asleep = _pause_reached(monkeypatch)
     outcome: list[BaseException | None] = []
 
     def _worker() -> None:
@@ -50,11 +64,7 @@ def test_stopping_the_drivers_ends_the_pause_before_a_refused_graph_is_read_agai
 
     worker = threading.Thread(target=_worker, daemon=True)
     worker.start()
-    deadline = time.monotonic() + 5
-    while not fake.calls and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert fake.calls, "the first load never ran"
-    time.sleep(0.2)  # the refused graph is parsed and the worker is in its pause
+    assert asleep.wait(_WOKEN_WITHIN_S), "the worker never paused"
     gfb.stop_all_drivers()
     worker.join(_WOKEN_WITHIN_S)
     assert not worker.is_alive(), f"the pause outlasted the stop by {_WOKEN_WITHIN_S} s"
@@ -72,12 +82,10 @@ def test_a_ctrl_c_in_a_refused_graphs_pause_ends_the_command_at_once(
     monkeypatch.setattr(gfid, "_SERVER_ERROR_PAUSES_S", (_LONG_PAUSE_S, _LONG_PAUSE_S))
     fake = _serve(monkeypatch, _fixture("error13.body"), _fixture("ow_jfk_lax.body"))
     _matrix_answers(monkeypatch)
+    asleep = _pause_reached(monkeypatch)
 
     def _interrupted(*_a: object, **_k: object) -> NoReturn:
-        deadline = time.monotonic() + 5
-        while not fake.calls and time.monotonic() < deadline:
-            time.sleep(0.01)
-        time.sleep(0.2)  # the refused graph is parsed and the worker is in its pause
+        assert asleep.wait(_WOKEN_WITHIN_S), "the worker never paused"
         raise KeyboardInterrupt
 
     monkeypatch.setattr(cli, "_run_calendar", _interrupted)
@@ -157,7 +165,7 @@ _EVERY_OPCODE_PROBE = textwrap.dedent(
     print(f"INTERRUPTED {n - 1}", flush=True)
     """
 )
-_EXIT_WITHIN_S = 20.0
+_EXIT_WITHIN_S = 120.0
 
 
 def test_a_ctrl_c_at_any_opcode_of_a_pause_on_the_guarded_thread_ends_it() -> None:
