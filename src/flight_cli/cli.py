@@ -14022,7 +14022,10 @@ def _print_award_lines(entries: list[dict[str, Any]]) -> None:
     """One stdout line a searched date: its departure (and return) date, then
     the programs with space on it, or `no award space`."""
     console.print()
-    console.print("[bold]Award space on the cheapest dates[/]")
+    if any(entry["return"] for entry in entries):
+        console.print("[bold]Award space on the cheapest dates, outbound flights only[/]")
+    else:
+        console.print("[bold]Award space on the cheapest dates[/]")
     for entry in entries:
         when = str(entry["departure"])
         if entry["return"]:
