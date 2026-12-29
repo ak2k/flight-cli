@@ -65,6 +65,7 @@ _PROBE = textwrap.dedent(
         print("WORKER_FINISHED", flush=True)
 
     async def go():
+        asyncio.get_running_loop().call_later(5, int)  # sees a signal lost as the loop blocked
         await anyio.to_thread.run_sync(work)
 
     real_close = asyncio.Runner.close

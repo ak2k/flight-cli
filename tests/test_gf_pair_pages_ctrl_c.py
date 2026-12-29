@@ -62,8 +62,7 @@ _PROBE = textwrap.dedent(
         return google(filters, **kw)
 
     async def matrix(*_a, **_kw):
-        while True:  # a signal just before the loop blocks is seen when it next wakes
-            await anyio.sleep(0.5)
+        while True: await anyio.sleep(0.5)  # a signal lost as the loop blocks is seen on waking
 
     gfid._one_call = one_call
     cli._matrix_into = matrix
