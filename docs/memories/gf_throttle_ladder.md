@@ -68,7 +68,9 @@ later is a different one. It does NOT refill the network's rungs for everybody â
 fli's session is a `threading.local`, so the socket that carried a sibling's
 call is no evidence about this one's, and crediting it let every healthy cabin
 hand a failing one another rung. Only the worker that met a transport failure
-gets those back.
+gets those back. A typed refusal is a reply as well: a call that met a
+connection failure and ends in one gives back the connection retries, and not
+the wall's rungs.
 
 **That is what the "one ladder" budget is bounded by â€” no success getting
 through, not elapsed time.** And because the wall's refill is shared and
