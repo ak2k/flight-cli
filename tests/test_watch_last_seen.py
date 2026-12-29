@@ -12,7 +12,9 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import click
 import pytest
+import typer
 from typer.testing import CliRunner
 
 from flight_cli import _watch, cli
@@ -228,3 +230,26 @@ def test_the_help_the_docstrings_and_the_readme_say_run_saves_the_last_fare() ->
     assert "last run" in texts[0]
     assert "`watches-seen.json`" in readme
     assert "`watches-seen.json`" in texts[2]
+
+
+def _summaries(group: click.Group, path: str) -> dict[str, str]:
+    """The first paragraph of each command's help, which `--help` of its group lists."""
+    found: dict[str, str] = {}
+    for name, command in group.commands.items():
+        found[f"{path} {name}"] = (command.help or "").split("\n\n")[0]
+        if isinstance(command, click.Group):
+            found |= _summaries(command, f"{path} {name}")
+    return found
+
+
+def test_no_command_list_breaks_a_summary_inside_a_sentence() -> None:
+    """The list keeps a docstring's own line break, wherever the terminal's edge is."""
+    root = typer.main.get_command(cli.app)
+    assert isinstance(root, click.Group)
+    summaries = _summaries(root, "flight")
+    assert "flight watch run" in summaries
+    assert {name: text for name, text in summaries.items() if "\n" in text} == {}
+    listed = CliRunner().invoke(cli.app, ["watch", "--help"], env={"COLUMNS": "200"}).stdout
+    assert "print a line each, with the change since the last run." in listed
+    ran = CliRunner().invoke(cli.app, ["watch", "run", "--help"], env={"COLUMNS": "200"}).stdout
+    assert "The lowest fares are saved in `watches-seen.json`; nothing is sent." in ran
