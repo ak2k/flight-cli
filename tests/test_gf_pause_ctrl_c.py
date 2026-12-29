@@ -28,8 +28,8 @@ from flight_cli import _gflight_ids as gfid
 from flight_cli import cli
 from test_gf_calgraph import _calendar, _fixture, _matrix_answers, _search, _serve
 
-_LONG_PAUSE_S = 60.0
-_WOKEN_WITHIN_S = 50.0
+_LONG_PAUSE_S = 30.0
+_WOKEN_WITHIN_S = 25.0
 
 
 def _pause_reached(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
@@ -47,8 +47,8 @@ def _pause_reached(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
 def test_stopping_the_drivers_ends_the_pause_before_a_refused_graph_is_read_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Red at the base: the worker slept the whole pause, so it was still
-    running `_WOKEN_WITHIN_S` after the stop."""
+    """Red at the base: the worker slept the whole 30 s pause, so it was still
+    running 3 s after the stop."""
     monkeypatch.setattr(gfid, "_SERVER_ERROR_PAUSES_S", (_LONG_PAUSE_S, _LONG_PAUSE_S))
     fake = _serve(monkeypatch, _fixture("error13.body"), _fixture("ow_jfk_lax.body"))
     asleep = _pause_reached(monkeypatch)
