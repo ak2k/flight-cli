@@ -13,7 +13,6 @@ The chain search is answered from `test_verify`'s fake, routed searches with
 from __future__ import annotations
 
 import json
-import time
 from typing import TYPE_CHECKING, Any, cast
 
 import anyio
@@ -73,11 +72,18 @@ def _price(row: Any) -> str:
 class _Stalling(_Matrix):
     """Matrix that answers the default search and stalls the chain search."""
 
+    def bound(self, seconds: float) -> anyio.CancelScope:
+        assert seconds == cli._LOW_CHECK_SECONDS
+        self.scope, self.outlasted = anyio.CancelScope(), False
+        return self.scope
+
     async def stall(self, request: httpx.Request) -> httpx.Response:
         body = cast("dict[str, Any]", json.loads(request.content))
         if any(s.get("routeLanguage") for s in body["inputs"]["slices"]):
             self.bodies.append(body)
+            self.scope.deadline = anyio.current_time()  # the bound runs out in flight
             await anyio.sleep(30)
+            self.outlasted = True
         return self.handler(request)
 
 
@@ -419,15 +425,14 @@ def test_a_chain_past_the_bound_is_no_answer_and_leaves_the_table(
     fake = _Stalling()
     _install(monkeypatch, tmp_path, fake, fake.stall)
     monkeypatch.setattr(cli, "_LOW_CHECK_SECONDS", 0.05)
+    monkeypatch.setattr(anyio, "move_on_after", fake.bound)
     low = _low()
     fake.probe = _chain(_b6("USD999.00"))
     fake.chain = _chain(_row_solution("DL-1", _price(low), low))
     gf_session(_served())
-    started = time.monotonic()
     result = _run("-n", "10")
-    took = time.monotonic() - started
     assert result.exit_code == 0, result.output
-    assert took < 2, took
+    assert not fake.outlasted
     under = _under(result.stdout)
     assert (
         f"{_LINE}1's flights ({_chain_text(low)}): no answer: Matrix did not answer within 0.05 s"
