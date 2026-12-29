@@ -36,6 +36,7 @@ def _pause_reached(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
     asleep = threading.Event()
 
     def sleep(seconds: float) -> None:
+        assert seconds < 1, seconds  # the longest a stop can go unseen
         asleep.set()  # past the pause's first look at the stop
         time.sleep(seconds)
 

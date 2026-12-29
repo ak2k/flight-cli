@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import signal
 import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -574,9 +575,11 @@ def test_a_ctrl_c_does_not_wait_for_the_pages_in_flight() -> None:
         held.wait(30)
         finished.append(i)
 
+    began = time.monotonic()
     try:
         with pytest.raises(KeyboardInterrupt):
             cli._on_threads(work, 5, workers=1, cancelled=lambda: bool(waiting.set()))
+        assert time.monotonic() - began < 10
         assert not finished
     finally:
         signal.signal(signal.SIGINT, before)

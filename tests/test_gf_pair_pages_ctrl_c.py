@@ -15,7 +15,7 @@ _EXIT_WITHIN = 300.0
 # NYC-LON in a process of its own, Google's pages stubbed and Matrix never
 # answering. Each page writes a line as it is asked and one as it answers. The
 # SIGINT is sent once eight pair pages are in flight (`pairs`), each of which
-# takes 120 s, or while the combined page is (`combined`), which answers once the
+# takes 30 s, or while the combined page is (`combined`), which answers once the
 # search is cancelled. It goes to the main thread by name: a signal to the process can land on
 # another thread, and the event loop then sleeps on until its next event.
 # `os.write` takes no lock an exiting interpreter could hold.
@@ -57,7 +57,7 @@ _PROBE = textwrap.dedent(
             full = asked == 8
         if full and moment == "pairs":
             interrupt()
-        time.sleep(120)
+        time.sleep(30)
         say("PAIR_ANSWERED")
         return google(filters, **kw)
 

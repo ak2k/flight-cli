@@ -75,6 +75,7 @@ _PROBE = textwrap.dedent(
             print("UNFLUSHED_LINE")
             os.kill(os.getpid(), signal.SIGINT)
             time.sleep(0.2)
+            print("SECOND_IGNORED", flush=True)
         real_close(self)
 
     asyncio.Runner.close = close
@@ -196,6 +197,7 @@ def _run_blocked_write(stream: str, writer: str) -> tuple[int | None, str, str]:
 
 def test_a_ctrl_c_inside_a_blocked_stdout_write_still_exits_130() -> None:
     """The handler's flush re-enters the write the signal interrupted."""
+    assert gfb._FLUSH_WITHIN <= 1
     status, _out, err = _run_blocked_write("stdout", "main")
 
     assert status == 130, err
@@ -227,6 +229,7 @@ def test_a_second_ctrl_c_is_still_ignored_while_a_driver_is_open() -> None:
     status, out, _err = _run("browser", "close")
 
     assert status == 0, out
+    assert "SECOND_IGNORED" in out
     assert "MAIN_CANCELLED" in out
 
 
