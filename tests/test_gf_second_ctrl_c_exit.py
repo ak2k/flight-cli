@@ -91,8 +91,7 @@ _PROBE = textwrap.dedent(
         cli._run_the_weave(go, {}, mode)
     except KeyboardInterrupt:
         print("MAIN_CANCELLED", flush=True)
-        if mode == "browser":
-            os._exit(0)
+        if mode == "browser": os._exit(0)
     weave_over.set()
     """
 )

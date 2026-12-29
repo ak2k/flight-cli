@@ -72,10 +72,9 @@ def _price(row: Any) -> str:
 class _Stalling(_Matrix):
     """Matrix that answers the default search and stalls the chain search."""
 
-    outlasted = False
     def bound(self, seconds: float) -> anyio.CancelScope:
         assert seconds == cli._LOW_CHECK_SECONDS
-        self.scope = anyio.CancelScope()
+        self.scope, self.outlasted = anyio.CancelScope(), False
         return self.scope
 
     async def stall(self, request: httpx.Request) -> httpx.Response:

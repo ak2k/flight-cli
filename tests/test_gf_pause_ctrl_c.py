@@ -33,11 +33,10 @@ _WOKEN_WITHIN_S = 25.0
 
 
 def _pause_reached(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
-    """Set when the pause goes to sleep, which is past its first look at the stop."""
     asleep = threading.Event()
 
     def sleep(seconds: float) -> None:
-        asleep.set()
+        asleep.set()  # past the pause's first look at the stop
         time.sleep(seconds)
 
     monkeypatch.setattr(gfb, "time", SimpleNamespace(monotonic=time.monotonic, sleep=sleep))
