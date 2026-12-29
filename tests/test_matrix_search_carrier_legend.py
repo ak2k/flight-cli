@@ -65,6 +65,32 @@ def test_the_legend_names_each_shown_code_once_in_first_shown_order(
     )
 
 
+def test_the_stops_grid_header_keeps_a_carriers_name_on_one_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _grid(name: str) -> str:
+        res = SearchResult.from_api(
+            {
+                "solutionCount": 1,
+                "currencyNotice": {"ext": {"price": "USD421.00"}},
+                "carrierStopMatrix": {
+                    "columns": [{"label": {"code": "DL", "shortName": name}}],
+                    "rows": [{"label": "0 stops", "cells": [{"minPrice": "USD421.00"}]}],
+                },
+                "solutionList": {"solutions": []},
+            }
+        )
+        buffer = io.StringIO()
+        monkeypatch.setattr(cli, "console", Console(file=buffer, width=300, color_system=None))
+        cli._render_search(res, 10)
+        return buffer.getvalue()
+
+    plain = _grid("Delta Air Lines")
+    assert "Delta Air Line" in plain
+    for gap in ("\n", "\t", "\r\n", "\r", "   "):
+        assert _grid(f"Delta{gap}Air Lines") == plain, repr(gap)
+
+
 def test_a_code_with_no_short_name_is_left_out_and_a_table_with_none_has_no_line(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
