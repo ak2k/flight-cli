@@ -7,6 +7,7 @@ providers are the stub of `test_calendar_awards`, with space on October 31 only.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import click
@@ -47,6 +48,36 @@ def test_a_table_calendar_prints_the_return_date_and_the_grid_beside_it(
     assert [ln for ln in lines if "2026-10-31" in ln and "2026-11-07" in ln and "American" in ln]
     assert [ln for ln in lines if "lowest fare per departure day" in ln]
     assert result.stdout.index("lowest fare per departure day") < result.stdout.index("2026-11-07")
+
+
+def test_a_round_trips_award_lines_say_they_are_the_outbound_flights(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Only the departure date is asked, so the return printed beside it is not
+    one with award space."""
+    _serve(monkeypatch, _BODY)
+    asked = _providers(monkeypatch)
+    result = _run(*_ROUTE, "--gf-transport", "http", "--awards", "1")
+    assert result.exit_code == 0, result.output
+    assert asked == ["JFK-LAX 2026-10-31"]
+    (heading,) = [ln for ln in result.stdout.splitlines() if "Award space on the" in ln]
+    assert "outbound flights only" in heading
+    one_way: dict[str, Any] = {
+        "departure": "2026-10-31",
+        "return": None,
+        "available": False,
+        "programs": [],
+    }
+    cli._print_award_lines([one_way])
+    printed = capsys.readouterr().out
+    assert "Award space on the" in printed
+    assert "outbound" not in printed
+    readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+    (bullet,) = [ln for ln in readme.splitlines() if "**Award space on the cheapest" in ln]
+    assert (
+        "The search covers the departure date's flights only, in the table and in the "
+        "envelope's `awards`; the return date is not searched."
+    ) in bullet
 
 
 def test_a_table_calendar_without_a_provider_says_so_and_prints_the_calendar(
