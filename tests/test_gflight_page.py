@@ -1447,9 +1447,9 @@ def test_the_consent_form_scan_does_not_blow_up_on_unterminated_tags(client: Any
     millisecond after it. The classifier runs on every page that comes back
     without a `ds:1`."""
     hostile = "<form " * 12_000
-    start = time.perf_counter()
+    start = time.thread_time()  # CPU time, which a wait for a busy host does not add to
     assert not gfid._is_consent_page(final_url="https://www.google.com/travel", html=hostile)
-    assert time.perf_counter() - start < 1.5
+    assert time.thread_time() - start < 1.5
 
 
 @pytest.mark.parametrize(
