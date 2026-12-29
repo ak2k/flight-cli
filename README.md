@@ -290,7 +290,7 @@ Once tokens are saved, refresh is automatic for the lifetime of the refresh-toke
 
 ### How PointsPath airline selection works
 
-On each award overlay (cached for 24h / 7d respectively):
+On each award overlay (cached for 24h / 7d respectively; an answer whose cache file cannot be written is still used):
 
 1. `GET /api/pricing-info` — universe of supported airlines + their transfer-partner banks
 2. `GET /api/extension-config` — your account's enabled feature flags
