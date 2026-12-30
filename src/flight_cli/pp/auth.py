@@ -268,6 +268,16 @@ def _decoding_session() -> Generator[None]:
         raise PPAuthError(f"The PointsPath session cannot be read ({type(e).__name__})") from e
 
 
+def _field[T](obj: _JsonDict, key: str, *kinds: type[T]) -> T | None:
+    """`obj[key]`, or None when it is absent or null. A value of another type is a
+    TypeError, a falsy one too: a caller's `or` would take it for an absent one."""
+    value = obj.get(key)
+    # The exact type, since a JSON true or false is an int to isinstance.
+    if value is not None and type(value) not in kinds:
+        raise TypeError(f"{key} is of the wrong type")
+    return value
+
+
 def _tokens_from_supabase_payload(payload: _JsonDict) -> Tokens:
     """Build Tokens from the JSON object Supabase stores in its session cookie
     or returns from /auth/v1/token: {access_token, refresh_token, user, ...}.
@@ -278,16 +288,17 @@ def _tokens_from_supabase_payload(payload: _JsonDict) -> Tokens:
         raise PPAuthError("access_token is not a JWT (expected 3 dot-separated parts)")
     claims_payload = parts[1] + "=" * (-len(parts[1]) % 4)
     claims: _JsonDict = json.loads(base64.urlsafe_b64decode(claims_payload))
-    user: _JsonDict = payload.get("user") or {}
+    # save_tokens cannot encode every value the decoder reads, and runs outside the guard.
+    user = cast("_JsonDict", _field(payload, "user", dict) or {})
+    refresh_token = _field(payload, "refresh_token", str) or ""
+    email = _field(user, "email", str) or _field(claims, "email", str)
+    expiry = _field(payload, "expires_at", int, float, str)
     try:
-        expires_at = _expires_at(payload.get("expires_at") or claims.get("exp") or 0)
+        expires_at = 0 if expiry is None else _expires_at(expiry)
+        if not expires_at:
+            expires_at = _expires_at(_field(claims, "exp", int, float, str) or 0)
     except ValueError as e:
         raise PPAuthError(f"The session holds an unusable expiry: {e}") from e
-    refresh_token = payload.get("refresh_token") or ""
-    email = user.get("email") or claims.get("email")
-    # save_tokens cannot encode every value the decoder reads, and runs outside the guard.
-    if not isinstance(refresh_token, str) or not isinstance(email, str | None):
-        raise TypeError("refresh_token or email is not a string")
     return Tokens(
         access_token=access,
         refresh_token=refresh_token,

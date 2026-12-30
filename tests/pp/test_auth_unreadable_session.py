@@ -182,3 +182,42 @@ def test_a_session_field_that_is_not_text_fails_both_import_modes(
         assert output == says, repr(result.exception)
         assert result.exit_code == 1
         assert not store.exists()
+
+
+def _polls_past(
+    sessions: list[str], tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A browser login offered `sessions`, then a whole one, returns the whole one."""
+    _ = _redirect_store(tmp_path, monkeypatch)
+    monkeypatch.setattr(auth_mod, "BROWSER_PROFILE_DIR", tmp_path / "profile")
+    name = auth_mod.SUPABASE_AUTH_COOKIE_PREFIX
+    polls = [[{"name": name, "value": session}] for session in sessions] + [_cookie_halves()]
+    browser = _FakeBrowser(polls)
+    fake = types.ModuleType("patchright.sync_api")
+    fake.__dict__["Error"] = type("Error", (Exception,), {})
+    fake.__dict__["sync_playwright"] = lambda: contextlib.nullcontext(browser)
+    monkeypatch.setitem(sys.modules, "patchright", types.ModuleType("patchright"))
+    monkeypatch.setitem(sys.modules, "patchright.sync_api", fake)
+
+    got = auth_mod.login_via_browser(poll_interval_secs=0).refresh_token
+
+    assert polls == [], f"{sessions[-len(polls)]} was saved"
+    assert got == "rt-abc"
+
+
+@pytest.mark.parametrize(
+    ("field", "values"),
+    [
+        ('"refresh_token": %s', ["0", "false", "[]", "{}"]),
+        ('"user": {"email": %s}', ["0", "false", "[]", "{}"]),
+        ('"user": %s', ["0", "false", "[]", '""']),
+        ('"expires_at": %s', ["false", "true", "[]", "{}", '""']),
+    ],
+    ids=["refresh-token", "email", "user", "expires-at"],
+)
+def test_a_browser_login_polls_past_a_field_of_the_wrong_type(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, field: str, values: list[str]
+) -> None:
+    """A falsy value would pass for an absent field, and true for a number."""
+    sessions = [f'{{"access_token": "{_JWT}", {field % value}}}' for value in values]
+    _polls_past(sessions, tmp_path, monkeypatch)
