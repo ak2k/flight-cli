@@ -6,12 +6,15 @@
 from __future__ import annotations
 
 import pathlib
+import sqlite3
 from typing import Any
 
 import anyio
 import httpx
+import pytest
 from structlog.testing import capture_logs
 
+from flight_cli import _http
 from flight_cli._http import HttpTransport
 
 _URL = "https://example.test/v1/search"
@@ -52,3 +55,27 @@ def test_a_request_is_answered_when_the_cache_cannot_be_opened(tmp_path: pathlib
 def test_the_readme_says_a_command_runs_without_a_cache_it_cannot_open() -> None:
     readme = (pathlib.Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
     assert "a cache that cannot be opened is warned about and not used" in " ".join(readme.split())
+
+
+@pytest.mark.parametrize(
+    "error",
+    [PermissionError(13, "Permission denied"), sqlite3.DatabaseError("file is not a database")],
+    ids=["unwritable", "corrupt"],
+)
+def test_a_request_is_answered_whatever_error_opening_the_store_raises(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    # A stub raises it, because a read-only directory does not stop root.
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise error
+
+    monkeypatch.setattr(_http.diskcache, "Cache", refuse)
+    with capture_logs() as logs:
+        try:
+            got: object = anyio.run(_ask, tmp_path)
+        except Exception as e:
+            got = type(e).__name__
+    assert got == ([_ANSWER, _ANSWER], True)
+    assert [(e["event"], e["log_level"], e["error"]) for e in logs] == [
+        ("cache_open_failed", "warning", str(error))
+    ]
