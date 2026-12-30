@@ -162,7 +162,8 @@ These are indistinguishable from the response. Surface a helpful message
 flight calendar --fast for Google's date grid, or flight search for a single
 date") and include the deep-link URL so users can verify in the UI. Where
 `flight calendar --fast` refuses the search, the message leaves the `--fast`
-clause out.
+clause out. The message leaves it out too when the run reads Google's price graph
+beside Matrix, whose grid follows in the same output.
 
 A fourth case is NOT one of these and must not wear that message: a fanned-out
 multi-airport calendar whose sub-queries never answered. There is no response to
