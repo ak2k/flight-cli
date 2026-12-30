@@ -255,7 +255,8 @@ calendar alone, and `--gf-headed` with `http` is a usage error.
   failure loses the lengths after it too (`not asked after 6-night trips
   failed`). A range that priced no length prints its first failure alone, as
   a single graph does. Stdout up to Google's table and the exit code are the `http`
-  run's, and a Matrix failure keeps its lines and exit 1 with Google's table
+  run's, except that an empty calendar's advice leaves out `flight calendar --fast`
+  here, and a Matrix failure keeps its lines and exit 1 with Google's table
   still printed. The SIGINT guard is armed around both halves, so a Ctrl-C
   stops the driver and exits 130. Measured 2026-09-29, NYC→LON round trip over
   2026-10-20..11-02: each of 5, 6 and 7 nights priced 14 of 14 dates in one

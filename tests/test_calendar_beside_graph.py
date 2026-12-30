@@ -14,6 +14,7 @@ import shlex
 import signal
 import threading
 from datetime import date, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn, override
 
 import pytest
@@ -1275,3 +1276,35 @@ def test_any_other_way_out_of_matrix_stops_the_graph_instead_of_waiting_for_it(
     assert result.exit_code == 3, result.output
     assert stopped.is_set()
     assert result.stdout == ""
+
+
+class _EmptyMatrix(_Matrix):
+    @override
+    async def execute(self, search: CalendarSearch, *, cache: bool = True) -> CalendarResult:
+        del search, cache
+        return _result({})
+
+
+def test_an_empty_calendar_offers_no_fast_grid_when_googles_grid_is_read_beside_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cli, "MatrixClient", _EmptyMatrix)
+    seen = _graphs_are(monkeypatch, {None: _OW})
+    result = _run("JFK", "LHR", "--one-way")
+    assert result.exit_code == 0, result.output
+    assert len(seen) == 1
+    out = " ".join(result.stdout.split())
+    assert "Google Flights" in out.partition("Calendar empty.")[2]
+    assert "flight search" in out
+    assert "--fast" not in out
+    memos = Path(__file__).parents[1] / "docs" / "memories"
+    quirks = " ".join((memos / "wire_format_quirks.md").read_text().split())
+    assert (
+        "The message leaves it out too when the run reads Google's price graph beside "
+        "Matrix, whose grid follows in the same output." in quirks
+    )
+    grid = " ".join((memos / "gf_date_grid.md").read_text().split())
+    assert (
+        "Stdout up to Google's table and the exit code are the `http` run's, except that "
+        "an empty calendar's advice leaves out `flight calendar --fast` here," in grid
+    )
