@@ -173,11 +173,15 @@ class HttpTransport:
                 os.environ.get("MATRIX_CACHE_DIR") or pathlib.Path.home() / ".cache" / "flight-cli"
             )
         self._cache_dir = pathlib.Path(cache_dir)
-        self._cache_dir.mkdir(parents=True, exist_ok=True)
-        self._cache: Any = diskcache.Cache(  # pyright: ignore[reportUnknownMemberType]
-            str(self._cache_dir / "http"),
-            size_limit=CACHE_SIZE_LIMIT_BYTES,
-        )
+        self._cache: Any = None  # stays None when the store cannot be opened
+        try:
+            self._cache_dir.mkdir(parents=True, exist_ok=True)
+            self._cache = diskcache.Cache(  # pyright: ignore[reportUnknownMemberType]
+                str(self._cache_dir / "http"),
+                size_limit=CACHE_SIZE_LIMIT_BYTES,
+            )
+        except Exception as e:  # noqa: BLE001 — opening the cache must never fail a request
+            log.warning("cache_open_failed", dir=str(self._cache_dir), error=str(e))
         self._cache_read = cache_read
         self._cache_write = cache_write
         self._cache_ttl = cache_ttl
@@ -190,7 +194,8 @@ class HttpTransport:
 
     async def aclose(self) -> None:
         await self._client.aclose()
-        self._cache.close()
+        if self._cache is not None:
+            self._cache.close()
 
     # ────────────────────────── cache helpers ─────────────────────────────
 
@@ -229,6 +234,8 @@ class HttpTransport:
 
     async def _cache_get(self, key: str) -> dict[str, Any] | None:
         """Fetch a live entry, or None. Expiry is diskcache's, keyed per entry."""
+        if self._cache is None:
+            return None
         try:
             hit: Any = await anyio.to_thread.run_sync(self._cache.get, key)  # pyright: ignore[reportUnknownArgumentType]
         except Exception as e:  # noqa: BLE001 — a cache read must never fail a request
@@ -238,6 +245,8 @@ class HttpTransport:
 
     async def _cache_put(self, key: str, value: dict[str, Any]) -> None:
         """Store a response body unless it is an application-level error or not an object."""
+        if self._cache is None:
+            return
         if not is_cacheable_body(value):
             log.debug("cache_skip_error_body", key=key)
             return
@@ -250,6 +259,8 @@ class HttpTransport:
 
     async def _forget(self, key: str) -> None:
         """Delete one entry. A cache that cannot delete is logged, never raised."""
+        if self._cache is None:
+            return
         try:
             await anyio.to_thread.run_sync(self._cache.delete, key)  # pyright: ignore[reportUnknownArgumentType]
         except Exception as e:  # noqa: BLE001 — a cache delete must never fail a request
