@@ -11,6 +11,7 @@ import pytest
 
 from flight_cli.models import Itinerary, ItineraryDetails, Slice, SliceEndpoint
 from flight_cli.pp.cli import (
+    _basic_economy_award_for_cabin,
     _best_award_for_cabin,
     _fmt_award_cell,
     _fmt_funding,
@@ -105,7 +106,15 @@ def test_parse_csv_returns_default_when_empty_string():
 # ────────────── _best_award_for_cabin + _fmt_award_cell ────────────────────
 
 
-def _award(cabin: str, miles: int, tax: float = 0.0, program: str = "Test") -> AwardFlight:
+def _award(
+    cabin: str,
+    miles: int,
+    tax: float = 0.0,
+    program: str = "Test",
+    *,
+    currency: str = "USD",
+    basic: bool = False,
+) -> AwardFlight:
     """Minimal AwardFlight for cabin-cell tests. Other fields aren't read by
     the render helpers under test, so we leave them at sensible defaults."""
     return AwardFlight(
@@ -116,7 +125,15 @@ def _award(cabin: str, miles: int, tax: float = 0.0, program: str = "Test") -> A
         destination="LHR",
         departure="2026-08-15T09:00",
         arrival="2026-08-15T20:00",
-        cabins=[CabinAward(cabin=cabin, miles=miles, tax_usd=tax, tax_currency="USD")],
+        cabins=[
+            CabinAward(
+                cabin=cabin,
+                miles=miles,
+                tax_usd=tax,
+                tax_currency=currency,
+                is_basic_economy=basic,
+            )
+        ],
         funding_banks=[],
     )
 
@@ -136,6 +153,46 @@ def test_best_award_for_cabin_picks_cheapest_in_miles():
     assert best is not None
     miles, _tax, program, _banks, _ccy, _seats = best
     assert (miles, program) == (30_000, "Cheap")
+
+
+def _taxed(tax: float, currency: str, miles: int = 30_000, *, basic: bool = False) -> AwardFlight:
+    """An Economy award whose program names its tax, so a winner is identifiable."""
+    name = f"{currency or 'blank'}{tax:.0f}"
+    return _award("Economy", miles, tax, name, currency=currency, basic=basic)
+
+
+def _winners(*offers: AwardFlight, basic: bool = False) -> list[str]:
+    """The winning program under each of the two provider orders."""
+    pick = _basic_economy_award_for_cabin if basic else _best_award_for_cabin
+    picks = [pick(list(order), "Economy") for order in (offers, offers[::-1])]
+    return [best[2] for best in picks if best is not None]
+
+
+def test_equal_miles_awards_compare_taxes_only_within_one_currency() -> None:
+    gbp, usd = _taxed(100, "GBP"), _taxed(120, "USD")
+    assert _fmt_award_cell([gbp, usd], "Economy") == "30.0k USD120 + $120"
+    assert _winners(gbp, usd) == ["USD120", "USD120"]
+    # No rate between two other currencies either: code order, not the figures.
+    assert _winners(gbp, _taxed(120, "CAD")) == ["CAD120", "CAD120"]
+    # "" is USD: it ranks ahead of another currency and beside "USD" by amount.
+    assert _winners(gbp, _taxed(500, "")) == ["blank500", "blank500"]
+    assert _winners(_taxed(500, ""), usd) == ["USD120", "USD120"]
+    assert _winners(gbp, _taxed(90, "GBP")) == ["GBP90", "GBP90"]
+    assert _winners(usd, _taxed(100, "GBP", 25_000)) == ["GBP100", "GBP100"]
+
+
+def test_equal_miles_basic_economy_awards_compare_taxes_only_within_one_currency() -> None:
+    gbp, usd = _taxed(100, "GBP", basic=True), _taxed(120, "USD", basic=True)
+    assert _winners(gbp, usd, basic=True) == ["USD120", "USD120"]
+
+
+def test_the_readme_says_which_of_two_equal_mile_awards_a_row_shows() -> None:
+    readme = Path(__file__).resolve().parents[2] / "README.md"
+    assert (
+        "Of two awards for the same miles, the lower tax wins only when both taxes are "
+        "in one currency. No exchange rate is known, so a US dollar tax comes ahead of "
+        "any other, and other currencies go in code order."
+    ) in " ".join(readme.read_text(encoding="utf-8").split())
 
 
 def test_fmt_award_cell_without_cash_omits_cpm_line():

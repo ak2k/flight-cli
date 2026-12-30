@@ -337,7 +337,7 @@ class _Doctor:
         except FileNotFoundError:
             return "pass", f"none cached at {path}; the next search reads it from Matrix's page"
         except OSError as e:
-            # A search reads this file unguarded, so an unreadable one fails every search.
+            # A search bootstraps past this file, so only this check reports that it is unreadable.
             raise _CheckFailedError("config", f"{path} could not be read: {e}") from e
         self.secrets.add(cached)
         ttl_days = _api_key._CACHE_TTL_SECS / 86400  # pyright: ignore[reportPrivateUsage]
