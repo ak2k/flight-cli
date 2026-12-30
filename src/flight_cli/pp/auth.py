@@ -18,13 +18,17 @@ import os
 import re
 import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import httpx
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
 
 _JWT_PARTS = 3  # header.payload.signature
 _JsonDict = dict[str, Any]
@@ -253,6 +257,17 @@ SUPABASE_PROJECT_REF = "hxjqzkcirzhjvtubefie"
 SUPABASE_AUTH_COOKIE_PREFIX = f"sb-{SUPABASE_PROJECT_REF}-auth-token"
 
 
+@contextmanager
+def _decoding_session() -> Generator[None]:
+    """Turn a session that does not decode into a PPAuthError, which the browser
+    login polls past. The message names the failure's type alone, since the
+    session holds a bearer token. No OSError is caught."""
+    try:
+        yield
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:
+        raise PPAuthError(f"The PointsPath session cannot be read ({type(e).__name__})") from e
+
+
 def _tokens_from_supabase_payload(payload: _JsonDict) -> Tokens:
     """Build Tokens from the JSON object Supabase stores in its session cookie
     or returns from /auth/v1/token: {access_token, refresh_token, user, ...}.
@@ -304,16 +319,17 @@ def tokens_from_supabase_cookies(cookies: list[dict[str, Any]]) -> Tokens:
             f"No {SUPABASE_AUTH_COOKIE_PREFIX}.* cookies found "
             "(is the browser logged into PointsPath?)",
         )
-    joined = "".join(by_idx[i] for i in sorted(by_idx))
-    if joined.startswith("base64-"):
-        # @supabase/ssr writes the URL-safe alphabet; standard values pass through.
-        encoded = joined.removeprefix("base64-").replace("-", "+").replace("_", "/")
-        decoded = base64.b64decode(encoded + "==", validate=False)
-        raw_json = decoded.decode("utf-8")
-    else:
-        raw_json = joined
-    payload: _JsonDict = json.loads(raw_json)
-    t = _tokens_from_supabase_payload(payload)
+    with _decoding_session():
+        joined = "".join(by_idx[i] for i in sorted(by_idx))
+        if joined.startswith("base64-"):
+            # @supabase/ssr writes the URL-safe alphabet; standard values pass through.
+            encoded = joined.removeprefix("base64-").replace("-", "+").replace("_", "/")
+            decoded = base64.b64decode(encoded + "==", validate=False)
+            raw_json = decoded.decode("utf-8")
+        else:
+            raw_json = joined
+        payload: _JsonDict = json.loads(raw_json)
+        t = _tokens_from_supabase_payload(payload)
     save_tokens(t)
     return t
 
@@ -324,8 +340,9 @@ def import_from_tokens_file(path: Path) -> Tokens:
     Accepts the shape we already produce in /tmp/pp_tokens.json:
       {access_token, refresh_token, supabase_url?, user?}
     """
-    raw: _JsonDict = json.loads(Path(path).read_text())
-    t = _tokens_from_supabase_payload(raw)
+    with _decoding_session():
+        raw: _JsonDict = json.loads(Path(path).read_text())
+        t = _tokens_from_supabase_payload(raw)
     save_tokens(t)
     return t
 
