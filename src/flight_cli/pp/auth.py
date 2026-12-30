@@ -283,11 +283,16 @@ def _tokens_from_supabase_payload(payload: _JsonDict) -> Tokens:
         expires_at = _expires_at(payload.get("expires_at") or claims.get("exp") or 0)
     except ValueError as e:
         raise PPAuthError(f"The session holds an unusable expiry: {e}") from e
+    refresh_token = payload.get("refresh_token") or ""
+    email = user.get("email") or claims.get("email")
+    # save_tokens cannot encode every value the decoder reads, and runs outside the guard.
+    if not isinstance(refresh_token, str) or not isinstance(email, str | None):
+        raise TypeError("refresh_token or email is not a string")
     return Tokens(
         access_token=access,
-        refresh_token=payload.get("refresh_token") or "",
+        refresh_token=refresh_token,
         expires_at=expires_at,
-        user_email=user.get("email") or claims.get("email"),
+        user_email=email,
     )
 
 

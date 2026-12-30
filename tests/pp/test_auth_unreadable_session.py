@@ -146,3 +146,39 @@ def test_a_failed_save_stays_an_oserror(monkeypatch: pytest.MonkeyPatch) -> None
 
     with pytest.raises(OSError, match="disk full"):
         _ = auth_mod.tokens_from_supabase_cookies(_cookie_halves())
+
+
+# Python's recursion limit: json.loads reads this depth, json.dumps(indent=2) cannot write it.
+_NESTED = "[" * 1000 + json.dumps(_BEARER) + "]" * 1000
+
+
+@pytest.mark.parametrize(
+    "session",
+    [
+        f'{{"access_token": "{_JWT}", "refresh_token": {_NESTED}}}',
+        f'{{"access_token": "{_JWT}", "user": {{"email": {_NESTED}}}}}',
+        f'{{"access_token": "h.{_b64(f'{{"email": {_NESTED}}}')}.s"}}',
+        f'{{"access_token": "{_JWT}", "refresh_token": 5}}',
+    ],
+    ids=["nested-refresh-token", "nested-email", "nested-email-claim", "numeric-refresh-token"],
+)
+def test_a_session_field_that_is_not_text_fails_both_import_modes(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, session: str
+) -> None:
+    store = _redirect_store(tmp_path, monkeypatch)
+    tokens_file = tmp_path / "session.json"
+    _ = tokens_file.write_text(session)
+
+    def chrome(**_options: object) -> list[dict[str, str]]:
+        return [{"name": auth_mod.SUPABASE_AUTH_COOKIE_PREFIX, "value": session}]
+
+    monkeypatch.setitem(sys.modules, "rookiepy", types.SimpleNamespace(chrome=chrome))
+
+    for mode in (["--tokens-file", str(tokens_file)], ["--from-chrome"]):
+        result = CliRunner().invoke(cli.app, ["auth", "pp", "login", *mode])
+
+        output = " ".join(result.output.split())
+        says = "Login failed (PPAuthError): The PointsPath session cannot be read (TypeError)"
+        assert output == says, repr(result.exception)
+        assert result.exit_code == 1
+        assert not store.exists()
