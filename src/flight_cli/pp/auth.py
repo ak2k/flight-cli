@@ -288,6 +288,11 @@ def _tokens_from_supabase_payload(payload: _JsonDict) -> Tokens:
         raise PPAuthError("access_token is not a JWT (expected 3 dot-separated parts)")
     claims_payload = parts[1] + "=" * (-len(parts[1]) % 4)
     claims: _JsonDict = json.loads(base64.urlsafe_b64decode(claims_payload))
+    # Before the checks below, whose errors do not say that the expiry is unusable.
+    try:
+        _ = _expires_at(payload.get("expires_at") or claims.get("exp") or 0)
+    except ValueError as e:
+        raise PPAuthError(f"The session holds an unusable expiry: {e}") from e
     # save_tokens cannot encode every value the decoder reads, and runs outside the guard.
     user = cast("_JsonDict", _field(payload, "user", dict) or {})
     refresh_token = _field(payload, "refresh_token", str) or ""
@@ -298,10 +303,6 @@ def _tokens_from_supabase_payload(payload: _JsonDict) -> Tokens:
         _field(source, key, int, float, str)
         for source, key in ((payload, "expires_at"), (claims, "exp"))
     ]
-    try:
-        _ = _expires_at(next(filter(None, expiries), 0))
-    except ValueError as e:
-        raise PPAuthError(f"The session holds an unusable expiry: {e}") from e
     # Outside the handler above, which would quote an expiry the session does not use.
     times = [_expires_at(expiry) for expiry in expiries if expiry is not None]
     return Tokens(

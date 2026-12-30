@@ -256,3 +256,24 @@ def test_an_unusable_exp_claim_beside_a_good_expiry_is_refused_unquoted(
     session = f'{{"access_token": "h.{claims}.s", "expires_at": 2000000000}}'
     says = "The PointsPath session cannot be read (ValueError)"
     _both_imports_fail(session, says, tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize(
+    ("claims", "fields"),
+    [
+        ("[]", '"expires_at": 1e300'),
+        ('{"exp": []}', '"expires_at": 1e300'),
+        ('{"email": 5}', '"expires_at": 1e300'),
+        ("{}", '"expires_at": 1e300, "refresh_token": 5'),
+        ("{}", '"expires_at": 1e300, "user": 5'),
+        ("{}", '"expires_at": 1e300, "user": {"email": 5}'),
+        ('{"exp": 1e300}', '"expires_at": false'),
+    ],
+    ids=["claims", "exp-claim", "email-claim", "refresh-token", "user", "email", "expires-at"],
+)
+def test_an_unusable_expiry_is_named_whatever_else_is_malformed(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, claims: str, fields: str
+) -> None:
+    session = f'{{"access_token": "h.{_b64(claims)}.s", {fields}}}'
+    says = "The session holds an unusable expiry: expires_at 1e+300 is out of range"
+    _both_imports_fail(session, says, tmp_path, monkeypatch)
