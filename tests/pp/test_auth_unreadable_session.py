@@ -1,0 +1,148 @@
+# pyright: reportPrivateUsage=false
+"""A PointsPath session that cannot be read is a PPAuthError in every login mode."""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import json
+import sys
+import types
+from typing import TYPE_CHECKING
+
+import pytest
+from typer.testing import CliRunner
+
+from flight_cli import cli
+from flight_cli.pp import auth as auth_mod
+
+if TYPE_CHECKING:
+    import pathlib
+
+
+def _b64(text: str) -> str:
+    return base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")
+
+
+_BEARER = "s3cret-bearer"
+_JWT = f"{_b64('{}')}.{_b64(json.dumps({'exp': 2000000000}))}.sig"
+
+
+def _redirect_store(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Path:
+    store = tmp_path / "pp.json"
+    monkeypatch.setattr(auth_mod, "TOKENS_PATH", store)
+    monkeypatch.setattr(auth_mod, "CONFIG_DIR", tmp_path)
+    return store
+
+
+def _cookie_halves() -> list[dict[str, str]]:
+    session = json.dumps({"access_token": _JWT, "refresh_token": "rt-abc"})
+    value = "base64-" + _b64(session)
+    mid = len(value) // 2
+    name = auth_mod.SUPABASE_AUTH_COOKIE_PREFIX
+    return [
+        {"name": f"{name}.0", "value": value[:mid]},
+        {"name": f"{name}.1", "value": value[mid:]},
+    ]
+
+
+class _FakeBrowser:
+    """Playwright, its context and its page in one; each poll takes the next cookies."""
+
+    def __init__(self, polls: list[list[dict[str, str]]]) -> None:
+        self.polls = polls
+        self.chromium = self
+
+    def launch_persistent_context(self, **_options: object) -> _FakeBrowser:
+        return self
+
+    def new_page(self) -> _FakeBrowser:
+        return self
+
+    def goto(self, _url: str) -> None:
+        return None
+
+    def cookies(self, _urls: list[str]) -> list[dict[str, str]]:
+        return self.polls.pop(0)
+
+    def close(self) -> None:
+        return None
+
+
+def test_a_browser_login_polls_past_a_half_written_session(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Supabase writes `.0` and `.1` apart, so a poll can see `.0` alone."""
+    _ = _redirect_store(tmp_path, monkeypatch)
+    monkeypatch.setattr(auth_mod, "BROWSER_PROFILE_DIR", tmp_path / "profile")
+    halves = _cookie_halves()
+    polls = [[], halves[:1], halves]
+    browser = _FakeBrowser(polls)
+    fake = types.ModuleType("patchright.sync_api")
+    fake.__dict__["Error"] = type("Error", (Exception,), {})
+    fake.__dict__["sync_playwright"] = lambda: contextlib.nullcontext(browser)
+    monkeypatch.setitem(sys.modules, "patchright", types.ModuleType("patchright"))
+    monkeypatch.setitem(sys.modules, "patchright.sync_api", fake)
+
+    try:
+        got = auth_mod.login_via_browser(poll_interval_secs=0).refresh_token
+    except Exception as e:  # any escape is the failure under test
+        got = type(e).__name__
+
+    assert got == "rt-abc"
+    assert polls == []
+
+
+@pytest.mark.parametrize(
+    ("content", "says"),
+    [
+        (b"\xff" + _BEARER.encode(), "(UnicodeDecodeError)"),
+        (_BEARER.encode(), "(JSONDecodeError)"),
+        (json.dumps([_BEARER]).encode(), "(TypeError)"),
+        (json.dumps({"refresh_token": _BEARER}).encode(), "(KeyError)"),
+        (json.dumps({"access_token": None, "refresh_token": _BEARER}).encode(), "(AttributeError)"),
+        (json.dumps({"access_token": f"h.{_b64('[]')}.{_BEARER}"}).encode(), "(AttributeError)"),
+        (b"[" * 100_000, "(RecursionError)"),
+        (
+            json.dumps({"access_token": _BEARER}).encode(),
+            "access_token is not a JWT (expected 3 dot-separated parts)",
+        ),
+    ],
+    ids=[
+        "not-utf8",
+        "not-json",
+        "a-list",
+        "no-access-token",
+        "null-access-token",
+        "claims-not-an-object",
+        "nested-too-deep",
+        "not-a-jwt",
+    ],
+)
+def test_an_unreadable_tokens_file_fails_the_login_and_quotes_nothing(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, content: bytes, says: str
+) -> None:
+    store = _redirect_store(tmp_path, monkeypatch)
+    tokens_file = tmp_path / "session.json"
+    _ = tokens_file.write_bytes(content)
+
+    result = CliRunner().invoke(cli.app, ["auth", "pp", "login", "--tokens-file", str(tokens_file)])
+
+    output = " ".join(result.output.split())
+    assert "Login failed (PPAuthError)" in output
+    assert output.endswith(says)
+    assert result.exit_code == 1
+    assert _BEARER not in output
+    assert not store.exists()
+
+
+def test_a_failed_save_stays_an_oserror(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The browser login polls past a PPAuthError, so a failed save must not be one."""
+
+    def fail(_tokens: auth_mod.Tokens) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(auth_mod, "save_tokens", fail)
+
+    with pytest.raises(OSError, match="disk full"):
+        _ = auth_mod.tokens_from_supabase_cookies(_cookie_halves())
