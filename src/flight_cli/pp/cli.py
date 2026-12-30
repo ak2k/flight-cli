@@ -767,14 +767,25 @@ def _fmt_iso_compact(s: str) -> str:
     return f"{dt:%b%d %H:%M}"
 
 
+def _award_rank(miles: int, tax: float, currency: str) -> tuple[int, str, float]:
+    """Sort key for one award: miles, then tax, never comparing two currencies.
+
+    No exchange rate is known, so a USD tax ("" is USD) comes first, then each
+    other currency in code order, as `price_rank` orders cash fares.
+    """
+    # USD ranks as "", which sorts ahead of every currency code.
+    return (miles, "" if currency == "USD" else currency, tax)
+
+
 def _best_award_for_cabin(
     award_flights: list[AwardFlight], want_cabin: str
 ) -> tuple[int, float, str, list[str], str, int | None] | None:
     """Cheapest offer across providers for one cabin, or None.
 
-    Ranked on (miles, tax) — miles first, since that is the scarce currency,
-    but ties broken on cash out-of-pocket. Comparing miles alone let a
-    30k + $500 offer beat an identical 30k + $6 one purely on provider order.
+    Ranked by `_award_rank` — miles first, since that is the scarce currency,
+    but ties broken on cash out-of-pocket within one currency. Comparing miles
+    alone let a 30k + $500 offer beat an identical 30k + $6 one purely on
+    provider order.
 
     Basic-economy fares are excluded here rather than silently rendered as
     unrestricted Economy: they carry different seat, bag and change rights, so
@@ -794,7 +805,9 @@ def _best_award_for_cabin(
                 ca.tax_currency,
                 ca.remaining_seats,
             )
-            if best is None or (key[0], key[1]) < (best[0], best[1]):
+            if best is None or _award_rank(key[0], key[1], key[4]) < _award_rank(
+                best[0], best[1], best[4]
+            ):
                 best = key
     return best
 
@@ -818,7 +831,9 @@ def _basic_economy_award_for_cabin(
                 ca.tax_currency,
                 ca.remaining_seats,
             )
-            if best is None or (key[0], key[1]) < (best[0], best[1]):
+            if best is None or _award_rank(key[0], key[1], key[4]) < _award_rank(
+                best[0], best[1], best[4]
+            ):
                 best = key
     return best
 
