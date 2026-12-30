@@ -118,8 +118,9 @@ flight calendar NYC PAR --start 2026-10-20 --end 2026-11-19 -d 5-7
 flight detail MIA CDG --dep 2026-06-10 --return 2026-06-16 --duration 5-7 \
     --routing "LH+" --ext "MAXCONNECT 2:00" --depart-times morning
 
-# IATA autocomplete
+# IATA autocomplete, or part of a name (a "/" in it is part of the name)
 flight airport LON
+flight airport "Dallas/Fort Worth"
 
 # Award overlay (PointsPath, seats.aero) is implicit on BOTH backends once
 # you've logged in (`flight auth pp login`). --cash-only skips it;

@@ -10,6 +10,7 @@ import os
 from datetime import UTC, datetime
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, assert_never, cast
+from urllib.parse import quote
 
 import anyio
 import httpx
@@ -374,7 +375,8 @@ class MatrixClient:
             raise
 
     async def airports(self, partial: str, page_size: int = 10) -> list[Location]:
-        url = f"{BASE}/v1/locationTypes/CITIES_AND_AIRPORTS/partialNames/{partial}/locations"
+        name = quote(partial, safe="")
+        url = f"{BASE}/v1/locationTypes/CITIES_AND_AIRPORTS/partialNames/{name}/locations"
         params = {"pageSize": page_size, "key": self._api_key}
         data = await self._get_once(url, params)
         if isinstance(data, httpx.HTTPStatusError):
@@ -390,7 +392,8 @@ class MatrixClient:
         distinguish 'doesn't exist' from 'lookup is broken'. An answer the
         model refuses is a `MatrixShapeError`, and an answer with a non-null
         `error` is a `MatrixApiError`."""
-        url = f"{BASE}/v1/locationTypes/airportOrMultiAirportCity/locationCodes/{code.upper()}"
+        segment = quote(code.upper(), safe="")
+        url = f"{BASE}/v1/locationTypes/airportOrMultiAirportCity/locationCodes/{segment}"
         params = {"key": self._api_key}
         data = await self._get_once(url, params)
         if isinstance(data, httpx.HTTPStatusError):
