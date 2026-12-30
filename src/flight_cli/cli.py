@@ -5064,7 +5064,7 @@ def _render_search(
         t.add_column("stops")
         for col in cm.columns:
             code = col.label.code if col.label else "?"
-            sn = (col.label.short_name or "") if col.label else ""
+            sn = " ".join((col.label.short_name or "").split()) if col.label else ""
             t.add_column(f"{_safe_text(code or '?')}\n{_safe_text(sn[:14])}")
         for row in cm.rows:
             cells = [_safe_text(row.label) if row.label is not None else "?"]
