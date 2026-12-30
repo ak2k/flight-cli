@@ -70,13 +70,12 @@ def resolve_api_key(*, force_bootstrap: bool = False) -> str:
     if key := os.environ.get("FLIGHT_API_KEY"):
         return key.strip()
 
-    if not force_bootstrap and _cache_fresh():
-        cached = _CACHE_PATH.read_text().strip()
-        if _KEY_SHAPE.match(cached):
-            return cached
-        # Cached value doesn't look like a Matrix key (truncated, edited,
-        # wrong shape from an older bootstrap that captured the People API
-        # key by mistake). Fall through to re-bootstrap.
+    cached = None if force_bootstrap else _read_cache()
+    if cached is not None and _KEY_SHAPE.match(cached):
+        return cached
+    # No fresh entry that can be read, or a value that doesn't look like a
+    # Matrix key (truncated, edited, wrong shape from an older bootstrap that
+    # captured the People API key by mistake). Fall through to re-bootstrap.
 
     if not force_bootstrap and _unsaved:
         return _unsaved[0]
@@ -97,8 +96,14 @@ def invalidate_cache() -> None:
 # ──────────────────────────────── helpers ──────────────────────────────────
 
 
-def _cache_fresh() -> bool:
-    return _CACHE_PATH.exists() and (time.time() - _CACHE_PATH.stat().st_mtime) < _CACHE_TTL_SECS
+def _read_cache() -> str | None:
+    """The cached text, stripped; None when the entry is absent, stale or unreadable."""
+    try:
+        if time.time() - _CACHE_PATH.stat().st_mtime >= _CACHE_TTL_SECS:
+            return None
+        return _CACHE_PATH.read_text().strip()
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def _write_cache(key: str) -> bool:

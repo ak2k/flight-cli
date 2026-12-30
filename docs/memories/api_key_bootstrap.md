@@ -19,6 +19,9 @@ When the cache file cannot be written (unwritable directory), the bootstrapped
 key is held for the rest of the process, so a second client in the same run
 (the low-row check's, built after the search's) does not scrape again.
 `invalidate_cache()` drops the held key and `force_bootstrap=True` replaces it.
+A cache file that cannot be read (bytes that are not UTF-8, no permission, a
+directory at the path) counts as no cache: the held key answers, or else the
+bootstrap runs.
 
 ## The bundle has 7 keys, not 1
 
