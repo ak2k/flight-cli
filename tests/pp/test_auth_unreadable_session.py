@@ -165,6 +165,14 @@ _NESTED = "[" * 1000 + json.dumps(_BEARER) + "]" * 1000
 def test_a_session_field_that_is_not_text_fails_both_import_modes(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, session: str
 ) -> None:
+    says = "The PointsPath session cannot be read (TypeError)"
+    _both_imports_fail(session, says, tmp_path, monkeypatch)
+
+
+def _both_imports_fail(
+    session: str, says: str, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """--tokens-file and --from-chrome print `says` alone for `session` and save nothing."""
     store = _redirect_store(tmp_path, monkeypatch)
     tokens_file = tmp_path / "session.json"
     _ = tokens_file.write_text(session)
@@ -178,8 +186,7 @@ def test_a_session_field_that_is_not_text_fails_both_import_modes(
         result = CliRunner().invoke(cli.app, ["auth", "pp", "login", *mode])
 
         output = " ".join(result.output.split())
-        says = "Login failed (PPAuthError): The PointsPath session cannot be read (TypeError)"
-        assert output == says, repr(result.exception)
+        assert output == f"Login failed (PPAuthError): {says}", repr(result.exception)
         assert result.exit_code == 1
         assert not store.exists()
 
@@ -239,3 +246,13 @@ def test_a_browser_login_polls_past_malformed_claims_its_session_does_not_need(
     outer = '"expires_at": 2000000000, "user": {"email": "me@example.com"}'
     sessions = [f'{{"access_token": "h.{_b64(claim)}.s", {outer}}}' for claim in claims]
     _polls_past(sessions, tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("claim", [json.dumps(_BEARER), "1e300"], ids=["text", "out-of-range"])
+def test_an_unusable_exp_claim_beside_a_good_expiry_is_refused_unquoted(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, claim: str
+) -> None:
+    claims = _b64(f'{{"exp": {claim}}}')
+    session = f'{{"access_token": "h.{claims}.s", "expires_at": 2000000000}}'
+    says = "The PointsPath session cannot be read (ValueError)"
+    _both_imports_fail(session, says, tmp_path, monkeypatch)

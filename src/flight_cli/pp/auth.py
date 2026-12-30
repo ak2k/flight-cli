@@ -299,9 +299,11 @@ def _tokens_from_supabase_payload(payload: _JsonDict) -> Tokens:
         for source, key in ((payload, "expires_at"), (claims, "exp"))
     ]
     try:
-        times = [_expires_at(expiry) for expiry in expiries if expiry is not None]
+        _ = _expires_at(next(filter(None, expiries), 0))
     except ValueError as e:
         raise PPAuthError(f"The session holds an unusable expiry: {e}") from e
+    # Outside the handler above, which would quote an expiry the session does not use.
+    times = [_expires_at(expiry) for expiry in expiries if expiry is not None]
     return Tokens(
         access_token=access,
         refresh_token=refresh_token,
