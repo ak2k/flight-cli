@@ -277,3 +277,22 @@ def test_an_unusable_expiry_is_named_whatever_else_is_malformed(
     session = f'{{"access_token": "h.{_b64(claims)}.s", {fields}}}'
     says = "The session holds an unusable expiry: expires_at 1e+300 is out of range"
     _both_imports_fail(session, says, tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize(
+    ("given", "saved"),
+    [('"0"', 0), ("0.5", 0), ("0", 2000000000), ("null", 2000000000), ('"5"', 5)],
+)
+def test_the_exp_claim_replaces_only_an_expiry_that_is_zero_or_absent(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, given: str, saved: int
+) -> None:
+    """A saved 0 makes the next request refresh; the claim's time would skip that."""
+    _ = _redirect_store(tmp_path, monkeypatch)
+    tokens_file = tmp_path / "session.json"
+    _ = tokens_file.write_text(f'{{"access_token": "{_JWT}", "expires_at": {given}}}')
+
+    _ = auth_mod.import_from_tokens_file(tokens_file)
+
+    stored = auth_mod.load_tokens()
+    assert stored is not None
+    assert stored.expires_at == saved

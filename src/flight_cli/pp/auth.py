@@ -290,7 +290,7 @@ def _tokens_from_supabase_payload(payload: _JsonDict) -> Tokens:
     claims: _JsonDict = json.loads(base64.urlsafe_b64decode(claims_payload))
     # Before the checks below, whose errors do not say that the expiry is unusable.
     try:
-        _ = _expires_at(payload.get("expires_at") or claims.get("exp") or 0)
+        expires_at = _expires_at(payload.get("expires_at") or claims.get("exp") or 0)
     except ValueError as e:
         raise PPAuthError(f"The session holds an unusable expiry: {e}") from e
     # save_tokens cannot encode every value the decoder reads, and runs outside the guard.
@@ -299,16 +299,15 @@ def _tokens_from_supabase_payload(payload: _JsonDict) -> Tokens:
     # Both sources are read even when the first has a value, which would otherwise
     # hide a malformed claim.
     emails = [_field(source, "email", str) for source in (user, claims)]
-    expiries = [
-        _field(source, key, int, float, str)
-        for source, key in ((payload, "expires_at"), (claims, "exp"))
-    ]
     # Outside the handler above, which would quote an expiry the session does not use.
-    times = [_expires_at(expiry) for expiry in expiries if expiry is not None]
+    for source, key in ((payload, "expires_at"), (claims, "exp")):
+        expiry = _field(source, key, int, float, str)
+        if expiry is not None:
+            _ = _expires_at(expiry)
     return Tokens(
         access_token=access,
         refresh_token=refresh_token,
-        expires_at=next(filter(None, times), 0),
+        expires_at=expires_at,
         user_email=emails[0] or emails[1],
     )
 
