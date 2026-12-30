@@ -203,6 +203,9 @@ so a nonstop award is distinguishable from a connection at a glance.
 A tax that is not charged in US dollars is printed with its currency code
 (`180 CAD`), in this table and in the `--awards-only` one.
 Each seats.aero award takes that currency from its own program.
+Of two awards for the same miles, the lower tax wins only when both taxes are in
+one currency. No exchange rate is known, so a US dollar tax comes ahead of any
+other, and other currencies go in code order.
 Round-trips render one table per leg. The cents-per-mile valuation is for a
 one-way fare. A round-trip or multi-city row prints none, because its fare
 covers more than the leg.
