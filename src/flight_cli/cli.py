@@ -2869,6 +2869,7 @@ def _run_matrix_calendar(
     matrix_url: bool,
     google_url: bool,
     deliver: bool = True,
+    graph_asked: bool = False,
 ) -> CalendarResult:
     """The Matrix calendar, delivered: the whole answer for every calendar that
     neither `--fast` nor the http weave serves, and the half of the default one
@@ -2934,6 +2935,7 @@ def _run_matrix_calendar(
             json_out=json_out,
             matrix_url=matrix_url,
             google_url=google_url,
+            graph_asked=graph_asked,
         )
     return res
 
@@ -2952,6 +2954,7 @@ def _write_matrix_calendar(
     matrix_url: bool,
     google_url: bool,
     graph: dict[str, Any] | None = None,
+    graph_asked: bool = False,
 ) -> None:
     """Matrix's calendar in the format asked, then the dates it left unpriced.
 
@@ -2975,7 +2978,8 @@ def _write_matrix_calendar(
                 sd=sd,
                 ed=ed,
                 round_trip=len(search.legs) == _ROUND_TRIP_LEGS,
-                offer_fast=_fast_grid_takes(search, origins=origins, dests=dests),
+                offer_fast=not graph_asked
+                and _fast_grid_takes(search, origins=origins, dests=dests),
             )
             _emit_urls(search, matrix_url=matrix_url, google_url=google_url)
 
@@ -5443,8 +5447,9 @@ def _render_calendar(
     and Matrix never sent any. Showing the columns anyway prints a wall of '—'
     under a duration range the backend never saw.
 
-    `offer_fast` is False where `flight calendar --fast` refuses the search, and the
-    advice for an empty calendar then leaves that command out.
+    `offer_fast` is False where `flight calendar --fast` refuses the search, or
+    where the run reads Google's price graph beside Matrix, and the advice for an
+    empty calendar then leaves that command out.
 
     The priced days it prints are kept in `_table_days` for `--awards`."""
     _table_days[:] = _calendar_envelope_rows(res, sd=sd, ed=ed)
@@ -14153,7 +14158,7 @@ def _calendar_without_fast(
         )
         return
 
-    def _matrix(*, deliver: bool = True) -> CalendarResult:
+    def _matrix(*, deliver: bool = True, graph_asked: bool = False) -> CalendarResult:
         return _run_matrix_calendar(
             search,
             origins=origins,
@@ -14171,6 +14176,7 @@ def _calendar_without_fast(
             matrix_url=matrix_url,
             google_url=google_url,
             deliver=deliver,
+            graph_asked=graph_asked,
         )
 
     def _write(res: CalendarResult, graph: dict[str, Any] | None) -> None:
@@ -14194,7 +14200,7 @@ def _calendar_without_fast(
         return
     _run_calendar_beside_graph(
         search,
-        partial(_matrix, deliver=not json_out),
+        partial(_matrix, deliver=not json_out, graph_asked=True),
         deliver=_write if json_out else None,
         headed=headed,
         origins=origins,
