@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import re
+from contextlib import suppress
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, cast, override
 
@@ -181,7 +182,9 @@ class HttpTransport:
                 size_limit=CACHE_SIZE_LIMIT_BYTES,
             )
         except Exception as e:  # noqa: BLE001 — opening the cache must never fail a request
-            log.warning("cache_open_failed", dir=str(self._cache_dir), error=str(e))
+            # A caller that never configured structlog logs to stdout, which may be broken.
+            with suppress(Exception):
+                log.warning("cache_open_failed", dir=str(self._cache_dir), error=str(e))
         self._cache_read = cache_read
         self._cache_write = cache_write
         self._cache_ttl = cache_ttl

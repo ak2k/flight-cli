@@ -5,9 +5,11 @@
 
 from __future__ import annotations
 
+import io
 import pathlib
 import sqlite3
-from typing import Any
+import sys
+from typing import Any, override
 
 import anyio
 import httpx
@@ -79,3 +81,32 @@ def test_a_request_is_answered_whatever_error_opening_the_store_raises(
     assert [(e["event"], e["log_level"], e["error"]) for e in logs] == [
         ("cache_open_failed", "warning", str(error))
     ]
+
+
+class _FullDisk(io.StringIO):
+    """A stdout redirected to a disk with no room left."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.refused = ""
+
+    @override
+    def write(self, s: str) -> int:
+        self.refused += s
+        raise OSError(28, "No space left on device")
+
+
+def test_a_request_is_answered_when_the_warning_cannot_be_written(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Only the CLI configures structlog. For any other caller the line goes to stdout.
+    root = tmp_path / "root-is-a-file"
+    root.write_text("")
+    stdout = _FullDisk()
+    monkeypatch.setattr(sys, "stdout", stdout)
+    try:
+        got: object = anyio.run(_ask, root)
+    except Exception as e:
+        got = type(e).__name__
+    assert got == ([_ANSWER, _ANSWER], True)
+    assert "cache_open_failed" in stdout.refused
