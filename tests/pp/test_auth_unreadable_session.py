@@ -221,3 +221,21 @@ def test_a_browser_login_polls_past_a_field_of_the_wrong_type(
     """A falsy value would pass for an absent field, and true for a number."""
     sessions = [f'{{"access_token": "{_JWT}", {field % value}}}' for value in values]
     _polls_past(sessions, tmp_path, monkeypatch)
+
+
+def test_a_browser_login_polls_past_malformed_claims_its_session_does_not_need(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The session's own expiry and email stand in for the claims, malformed or not."""
+    claims = [
+        "[]",
+        "null",
+        '"text"',
+        '{"exp": []}',
+        '{"exp": "soon"}',
+        '{"exp": ""}',
+        '{"email": 5}',
+    ]
+    outer = '"expires_at": 2000000000, "user": {"email": "me@example.com"}'
+    sessions = [f'{{"access_token": "h.{_b64(claim)}.s", {outer}}}' for claim in claims]
+    _polls_past(sessions, tmp_path, monkeypatch)

@@ -291,19 +291,22 @@ def _tokens_from_supabase_payload(payload: _JsonDict) -> Tokens:
     # save_tokens cannot encode every value the decoder reads, and runs outside the guard.
     user = cast("_JsonDict", _field(payload, "user", dict) or {})
     refresh_token = _field(payload, "refresh_token", str) or ""
-    email = _field(user, "email", str) or _field(claims, "email", str)
-    expiry = _field(payload, "expires_at", int, float, str)
+    # Both sources are read even when the first has a value, which would otherwise
+    # hide a malformed claim.
+    emails = [_field(source, "email", str) for source in (user, claims)]
+    expiries = [
+        _field(source, key, int, float, str)
+        for source, key in ((payload, "expires_at"), (claims, "exp"))
+    ]
     try:
-        expires_at = 0 if expiry is None else _expires_at(expiry)
-        if not expires_at:
-            expires_at = _expires_at(_field(claims, "exp", int, float, str) or 0)
+        times = [_expires_at(expiry) for expiry in expiries if expiry is not None]
     except ValueError as e:
         raise PPAuthError(f"The session holds an unusable expiry: {e}") from e
     return Tokens(
         access_token=access,
         refresh_token=refresh_token,
-        expires_at=expires_at,
-        user_email=email,
+        expires_at=next(filter(None, times), 0),
+        user_email=emails[0] or emails[1],
     )
 
 
