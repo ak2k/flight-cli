@@ -31,7 +31,7 @@ import structlog
 from flight_cli import log as log_mod
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
     from structlog.typing import EventDict, Processor
@@ -147,20 +147,20 @@ def test_a_cached_structlog_logger_writes_to_the_stderr_of_the_moment(
     the stream it started with then gets `ValueError: I/O operation on closed
     file` out of its next log line, which is the one thing this module's stdlib
     half already refuses to do."""
-    # From structlog itself: this package's own loggers are never cached.
-    logger = structlog.get_logger("host")
+    from flight_cli import _http
 
-    first = io.StringIO()
-    monkeypatch.setattr(sys, "stderr", first)
-    log_mod.configure("warning")
-    logger.warning("the record that caches the logger")
-    assert "the record that caches the logger" in first.getvalue()
+    for logger in (structlog.get_logger("host"), _http.log):
+        first = io.StringIO()
+        monkeypatch.setattr(sys, "stderr", first)
+        log_mod.configure("warning")
+        logger.warning("the record that caches the logger")
+        assert "the record that caches the logger" in first.getvalue()
 
-    second = io.StringIO()
-    monkeypatch.setattr(sys, "stderr", second)
-    first.close()
-    logger.warning("the record after the stream was replaced")
-    assert "the record after the stream was replaced" in second.getvalue()
+        second = io.StringIO()
+        monkeypatch.setattr(sys, "stderr", second)
+        first.close()
+        logger.warning("the record after the stream was replaced")
+        assert "the record after the stream was replaced" in second.getvalue()
 
 
 def test_a_record_with_no_stderr_to_reach_never_falls_back_to_stdout(
@@ -1001,3 +1001,168 @@ def test_a_request_is_answered_when_a_cache_error_has_no_text(
         *[("cache_read_failed", "_NoTextError"), ("cache_write_failed", "_NoTextError")] * 2,
         ("cache_forget_failed", "_NoTextError"),
     ]
+
+
+def test_each_retry_line_goes_to_the_stdout_of_the_moment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A `WriteLogger` keeps the stream it was made with, and structlog caches a
+    logger for one proxy, not for every proxy of its name."""
+    structlog.configure(
+        logger_factory=structlog.WriteLoggerFactory(), cache_logger_on_first_use=True
+    )
+    retry = SimpleNamespace(caused_by=ValueError(), name="send", retry_num=1, wait_for=0.1)
+    written: list[bool] = []
+    for _ in range(2):
+        with io.StringIO() as stdout:
+            monkeypatch.setattr(sys, "stdout", stdout)
+            log_mod._retry_logged(cast("Any", retry))
+            written.append("retry_scheduled" in stdout.getvalue())
+    assert written == [True, True]
+
+
+def _cached(
+    factory: Callable[..., logging.Logger], wrapper: type[Any] = structlog.stdlib.BoundLogger
+) -> None:
+    """Configure structlog as a host that caches the loggers `factory` makes."""
+    structlog.configure(
+        processors=[structlog.processors.KeyValueRenderer()],
+        wrapper_class=wrapper,
+        logger_factory=factory,
+        cache_logger_on_first_use=True,
+    )
+
+
+def test_a_handler_a_host_adds_through_a_module_logger_gets_its_lines(tmp_path: Path) -> None:
+    """`logging.Logger` as a factory makes loggers that share nothing."""
+    from flight_cli import _http
+
+    root = tmp_path / "root-is-a-file"
+    root.write_text("")
+    _cached(logging.Logger)
+    kept, removed = _Keeping(), _Keeping()
+    _http.log.addHandler(kept)
+    _http.log.addHandler(removed)
+    _http.log.removeHandler(removed)
+    _http.log.setLevel(logging.WARNING)
+    _http.log.info("below the level")
+    assert _answers(root) == [{"n": 1}, {"n": 1}]
+    assert [line.rpartition(" ")[2] for line in kept.lines] == ["event='cache_open_failed'"]
+    assert removed.lines == []
+
+
+def _attaching(made: list[_Keeping]) -> Callable[[str], logging.Logger]:
+    """A host's factory that gives each logger it makes a handler of its own."""
+
+    def factory(name: str) -> logging.Logger:
+        logger = logging.Logger(name)
+        made.append(_Keeping())
+        logger.addHandler(made[-1])
+        return logger
+
+    return factory
+
+
+@pytest.mark.parametrize("reconfigured", [True, False])
+def test_a_logger_made_late_replaces_no_logger_already_in_use(reconfigured: bool) -> None:
+    """The first line's factory is slow. Until it returns, a second line is
+    logged, under a configuration of its own or under the same one."""
+    from flight_cli import _http
+
+    made: list[_Keeping] = []
+    waiting, resume = threading.Event(), threading.Event()
+
+    def factory(name: str) -> logging.Logger:
+        logger = _attaching(made)(name)
+        if len(made) == 1:
+            waiting.set()
+            resume.wait(30)
+        return logger
+
+    _cached(factory)
+    slow = threading.Thread(target=_http.log.warning, args=("slow",))
+    slow.start()
+    assert waiting.wait(30)
+    if reconfigured:
+        _cached(_attaching(made))
+    _http.log.warning("second")
+    resume.set()
+    slow.join(30)
+    _http.log.warning("third")
+    second, slow_line, third = (f"event='{name}'" for name in ("second", "slow", "third"))
+    assert [handler.lines for handler in made] == (
+        [[slow_line], [second, third]] if reconfigured else [[], [second, slow_line, third]]
+    )
+
+
+def test_a_configuration_replaced_while_a_logger_is_being_kept_keeps_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first line's second look at the configuration, before its logger is
+    kept, is where another thread replaces it and logs."""
+    from flight_cli import _http
+
+    made: list[_Keeping] = []
+    seen: list[dict[str, Any]] = []
+    second = threading.Thread(target=_http.log.warning, args=("second",))
+    read = structlog.get_config
+
+    def replaced_after_two_reads() -> dict[str, Any]:
+        seen.append(config := read())
+        if len(seen) == 2:
+            _cached(_attaching(made))
+            second.start()
+            second.join(0.2)  # it may be waiting for the first line to finish
+        return config
+
+    _cached(_attaching(made))
+    monkeypatch.setattr(structlog, "get_config", replaced_after_two_reads)
+    _http.log.warning("first")
+    second.join(30)
+    _http.log.warning("third")
+    assert [handler.lines for handler in made] == [
+        ["event='first'"],
+        ["event='second'", "event='third'"],
+    ]
+
+
+def test_a_hosts_wrapper_is_made_once_for_a_configuration_that_caches() -> None:
+    """Also when `capture_logs` swaps the host's processors for its own."""
+    from flight_cli import _http
+
+    logger = logging.Logger("host")
+    made: list[_Keeping] = []
+
+    class _Attaching(structlog.stdlib.BoundLogger):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            made.append(_Keeping())
+            logger.addHandler(made[-1])
+
+    _cached(lambda *_args: logger, _Attaching)
+    _http.log.warning("before")
+    with structlog.testing.capture_logs() as captured:
+        _http.log.warning("captured")
+    _http.log.warning("after")
+    assert [handler.lines for handler in made] == [["event='before'", "event='after'"]]
+    assert [line["event"] for line in captured] == ["captured"]
+    assert {record.funcName for record in made[0].records} == {
+        "test_a_hosts_wrapper_is_made_once_for_a_configuration_that_caches"
+    }
+
+
+def test_a_hosts_factory_that_walks_the_stack_finds_the_module_that_logged() -> None:
+    """As structlog's own `LoggerFactory` does, to name the logger it makes."""
+    from flight_cli import _http
+
+    found: list[str] = []
+
+    def factory(*_args: object) -> structlog.PrintLogger:
+        frame = sys._getframe(1)
+        while frame.f_back and frame.f_globals["__name__"].startswith("structlog"):
+            frame = frame.f_back
+        found.append(frame.f_globals["__name__"])
+        return structlog.PrintLogger(cast("Any", io.StringIO()))
+
+    structlog.configure(logger_factory=factory)
+    _http.log.warning("host_line")
+    _http.log.bind()
+    assert found == [__name__, __name__]

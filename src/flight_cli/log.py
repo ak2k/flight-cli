@@ -10,18 +10,21 @@ from __future__ import annotations
 
 import inspect
 import logging
+import operator
 import sys
+import threading
 from contextlib import suppress
 from functools import partial
+from itertools import chain
 from types import FunctionType
-from typing import TYPE_CHECKING, Any, cast, override
+from typing import TYPE_CHECKING, Any, NamedTuple, cast, override
 
 import httpx
 import stamina.instrumentation
 import structlog
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable, Iterator
 
     from stamina.instrumentation import RetryDetails
     from structlog.stdlib import BoundLogger
@@ -253,10 +256,6 @@ _WRITES = frozenset(
     | {"fatal", "info", "log", "msg", "warn", "warning"}
 )
 
-# The factory last used for a name and the logger it made, while structlog is
-# configured to cache loggers.
-_MADE: dict[str, tuple[object, WrappedLogger]] = {}
-
 
 def _has_the_methods_of(base: type, logger: object) -> bool:
     """Whether each method a line passes through in stdlib `logging` is stdlib's.
@@ -315,8 +314,79 @@ def _count_frames(logger: WrappedLogger, _method: str, line: Any) -> Any:
     return args, {**kwargs, "stacklevel": depth + kwargs.get("stacklevel", 1)}
 
 
+class _Counted(list[Any]):
+    """A host's processors as they are at each line, then `_count_frames`.
+
+    structlog lets a host change its list in place, as `capture_logs` does."""
+
+    def __init__(self, processors: Iterable[Any]) -> None:
+        super().__init__([*processors, _count_frames])
+        self._processors = processors
+
+    @override
+    def __iter__(self) -> Iterator[Any]:
+        return chain(self._processors, (_count_frames,))
+
+
+class _Kept(NamedTuple):
+    config: dict[str, Any]
+    logger: WrappedLogger
+    bound: Any
+
+
+def _same(config: dict[str, Any], other: dict[str, Any]) -> bool:
+    return all(map(operator.is_, config.values(), other.values()))
+
+
+class _Source:
+    """Makes the bound logger behind one module's proxy.
+
+    When structlog is configured to cache loggers, the proxy keeps its own, as
+    structlog's does, but only for the configuration it was made under: the
+    processors of one may not fit the logger of another."""
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+        self._kept: _Kept | None = None
+        # Reentrant: a host's signal handler or finalizer may log while it is held.
+        self._lock = threading.RLock()
+
+    @override
+    def __reduce__(self) -> tuple[type[_Source], tuple[str]]:
+        return type(self), (self._name,)
+
+    @_as_structlog
+    def __call__(self, *_args: object, **_kwargs: object) -> Any:
+        # Read once: another thread may configure structlog while a processor runs,
+        # and the new factory's logger may not take what the old renderer makes.
+        config = structlog.get_config()
+        caches = config["cache_logger_on_first_use"]
+        kept = self._kept if caches else None
+        if kept and _same(kept.config, config):
+            return kept.bound
+        factory = config["logger_factory"]
+        if kept and kept.config["logger_factory"] is factory:
+            logger = kept.logger
+        else:
+            logger = factory(self._name)
+        processors = config["processors"]
+        if isinstance(logger, (logging.Logger, logging.LoggerAdapter)):
+            processors = _Counted(processors)
+        context = config["context_class"]({})
+        bound = config["wrapper_class"](logger, processors=processors, context=context)
+        if caches:
+            # Not held above, where a host's factory may wait for a thread that logs.
+            # So another thread may have kept a logger since, or configured structlog.
+            with self._lock:
+                if self._kept and _same(self._kept.config, config):
+                    return self._kept.bound
+                if _same(structlog.get_config(), config):
+                    self._kept = _Kept(config, logger, bound)
+        return bound
+
+
 @_as_structlog
-def _log(name: str, method: str, /, *args: object, **kwargs: object) -> None:
+def _log(source: _Source, method: str, /, *args: object, **kwargs: object) -> None:
     """Log one line as structlog would, or drop it.
 
     `configure()` installs a stream that drops a line it cannot write. A library
@@ -324,22 +394,7 @@ def _log(name: str, method: str, /, *args: object, **kwargs: object) -> None:
     a host's own processors and logger, and an error there would come out of the
     request the line was describing. So the guard is around all of it."""
     with suppress(Exception, structlog.DropEvent):
-        # Read once: another thread may configure structlog while a processor runs,
-        # and the new factory's logger may not take what the old renderer makes.
-        config = structlog.get_config()
-        factory = config["logger_factory"]
-        caches = config["cache_logger_on_first_use"]
-        made_by, logger = _MADE.get(name, (None, None)) if caches else (None, None)
-        if made_by is not factory:
-            logger = factory(name)
-            if caches:
-                _MADE[name] = factory, logger
-        processors = config["processors"]
-        if isinstance(logger, (logging.Logger, logging.LoggerAdapter)):
-            processors = [*processors, _count_frames]
-        context = config["context_class"]({})
-        bound = config["wrapper_class"](logger, processors=processors, context=context)
-        getattr(bound, method)(*args, **kwargs)
+        getattr(source(), method)(*args, **kwargs)
 
 
 def get_logger(name: str) -> BoundLogger:
@@ -348,13 +403,15 @@ def get_logger(name: str) -> BoundLogger:
 
     Only a line logged on it directly is guarded: `bind` returns structlog's own
     bound logger."""
-    # Not cached: the proxy would keep a logger of one configuration for good, in
-    # an attribute that cannot be pickled.
+    source = _Source(name)
+    # As the wrapper class, the source answers what is not a line too: a handler a
+    # host adds goes to the logger that gets the lines. structlog itself caches
+    # nothing, because it would for good, in an attribute that cannot be pickled.
     logger: BoundLogger = structlog.wrap_logger(
-        None, cache_logger_on_first_use=False, logger_factory_args=(name,)
+        source, wrapper_class=cast("Any", source), cache_logger_on_first_use=False
     )
     # An instance attribute comes before the proxy's `__getattr__`.
-    vars(logger).update({method: partial(_log, name, method) for method in _WRITES})
+    vars(logger).update({method: partial(_log, source, method) for method in _WRITES})
     return logger
 
 
