@@ -13,12 +13,18 @@ every third-party library that logs.
 from __future__ import annotations
 
 import functools
+import importlib
+import io
 import json
 import logging
 import sys
-from typing import TYPE_CHECKING
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast, override
 
+import anyio
+import httpx
 import pytest
+import structlog
 
 from flight_cli import log as log_mod
 
@@ -117,8 +123,6 @@ def test_structlog_records_go_to_stderr_so_json_stdout_stays_parseable(
     machine consumer's input — not corrupting a table a human reads, but
     breaking `json.load` for the one output format that promises to be
     parseable. Every docstring in this package says these go to stderr."""
-    import structlog
-
     log_mod.configure("warning")
     structlog.get_logger().warning("gflight throttled", backoff=1.5)
     print(json.dumps({"solutions": []}))  # the JSON document the CLI writes to stdout
@@ -140,8 +144,6 @@ def test_a_cached_structlog_logger_writes_to_the_stderr_of_the_moment(
     stream it started with then gets `ValueError: I/O operation on closed file`
     out of its next log line, which is the one thing this module's stdlib half
     already refuses to do."""
-    import io
-
     from flight_cli import _http
 
     # Un-cache the module-level proxy so THIS test decides which stream it
@@ -169,8 +171,6 @@ def test_a_record_with_no_stderr_to_reach_never_falls_back_to_stdout(
     does not silence the record — it moves it to STDOUT, which is where
     `--format json` writes its document. A diagnostic is worth less than a
     parseable answer, so a record with no stream goes nowhere."""
-    import structlog
-
     monkeypatch.setattr(sys, "stderr", None)
     log_mod.configure("warning")
     structlog.get_logger("flight_cli.nowhere").warning("a diagnostic with nowhere to go")
@@ -303,9 +303,6 @@ def test_every_module_logger_writes_under_one_lock(monkeypatch: pytest.MonkeyPat
     stream both are writing to, and a record can be lost outright. The table is
     a plain dict that is never pruned, so a proxy per call is also a proxy kept
     for as long as the process runs."""
-    import io
-
-    import structlog
     from structlog._output import WRITE_LOCKS
 
     monkeypatch.setattr(sys, "stderr", io.StringIO())
@@ -372,3 +369,142 @@ def test_a_closed_stderr_costs_only_the_record_and_not_the_command(
 
     # Returns rather than raising: the caller is a search that already has rows.
     logging.getLogger(_MODULE_LOGGER).warning("%d of %d return boards unavailable", 1, 3)
+
+
+class _BrokenStdout(io.StringIO):
+    """A stdout that is a pipe with no reader, keeping what it was asked to write."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.refused = ""
+
+    @override
+    def write(self, s: str) -> int:
+        self.refused += s
+        raise BrokenPipeError(32, "Broken pipe")
+
+
+def test_a_request_is_answered_when_no_cache_line_can_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A library caller never runs `configure()`, so every line goes to
+    structlog's default, stdout. Each cache line is attempted and dropped."""
+    from flight_cli import _http
+
+    good: dict[str, Any] = {"solutionList": {"solutions": []}}
+    bad: dict[str, Any] = {"error": {"message": "no"}}
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        message = "the store is locked"
+        raise OSError(message)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=bad if request.url.path == "/bad" else good)
+
+    async def ask() -> list[dict[str, Any]]:
+        t = _http.HttpTransport(cache_dir=tmp_path, rps=1000.0)
+        t._client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+        async with t:
+            answers = [await t.post_json("https://example.test/bad", {"q": 1})]
+            answers.append(await t.post_json("https://example.test/good", {"q": 1}))
+            answers.append(await t.post_json("https://example.test/good", {"q": 1}))  # a hit
+            for name in ("get", "set", "delete"):
+                monkeypatch.setattr(t._cache, name, refuse)
+            answers.append(await t.post_json("https://example.test/good", {"q": 2}))
+            await t.forget_post("https://example.test/good", {"q": 2})
+        return answers
+
+    stdout = _BrokenStdout()
+    monkeypatch.setattr(sys, "stdout", stdout)
+    try:
+        got: object = anyio.run(ask)
+    except Exception as e:
+        got = type(e).__name__
+    assert got == [bad, good, good, good]
+    for event in (
+        "cache_skip_error_body",
+        "cache_hit",
+        "cache_read_failed",
+        "cache_write_failed",
+        "cache_forget_failed",
+    ):
+        assert event in stdout.refused
+
+
+def test_every_module_logger_drops_a_line_it_cannot_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    names = (
+        "_doctor",
+        "_http",
+        "client",
+        "pp.client",
+        "pp.match",
+        "providers.pointspath.provider",
+        "providers.registry",
+        "providers.seats_aero.client",
+        "providers.seats_aero.provider",
+    )
+    # Bracketed, so `client` is not read out of the line of `pp.client`.
+    loggers = {f"<{n}>": importlib.import_module(f"flight_cli.{n}").log for n in names}
+    stdout = _BrokenStdout()
+    monkeypatch.setattr(sys, "stdout", stdout)
+    raised: list[str] = []
+    for line, logger in loggers.items():
+        try:
+            logger.warning(line)
+        except OSError:
+            raised.append(line)
+    # The retry hook outlives a host's `structlog.reset_defaults()`.
+    retry = SimpleNamespace(caused_by=ValueError(), name="send", retry_num=1, wait_for=0.1)
+    try:
+        log_mod._retry_logged(cast("Any", retry))
+    except OSError:
+        raised.append("retry")
+    assert raised == []
+    assert all(line in stdout.refused for line in (*loggers, "retry_scheduled"))
+
+
+def test_a_hosts_stdlib_logging_keeps_its_names_and_loses_only_the_failed_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A host that routes structlog into stdlib logging: its processors still
+    read the real logger, its records still name the caller, and a handler that
+    raises costs the line, never the call."""
+    from flight_cli import _http
+
+    seen: list[tuple[str, str]] = []
+
+    class _Refusing(logging.Handler):
+        @override
+        def emit(self, record: logging.LogRecord) -> None:
+            seen.append((record.getMessage(), record.funcName))
+            raise OSError(28, "No space left on device")
+
+    # `LoggerFactory()` sets the process's logger class; a new logger takes it.
+    monkeypatch.setattr(logging, "_loggerClass", logging.getLoggerClass())
+    monkeypatch.delitem(logging.Logger.manager.loggerDict, "flight_cli._http", raising=False)
+    structlog.configure(
+        processors=[
+            structlog.stdlib.filter_by_level,
+            structlog.stdlib.add_logger_name,
+            structlog.processors.KeyValueRenderer(),
+        ],
+        wrapper_class=structlog.stdlib.BoundLogger,
+        logger_factory=structlog.stdlib.LoggerFactory(),
+    )
+    logger = logging.getLogger("flight_cli._http")
+    handler = _Refusing()
+    logger.addHandler(handler)
+    raised = ""
+    try:
+        _http.log.warning("host_line")
+    except OSError as e:
+        raised = type(e).__name__
+    finally:
+        logger.removeHandler(handler)
+    assert raised == ""
+    assert [name for _, name in seen] == [
+        "test_a_hosts_stdlib_logging_keeps_its_names_and_loses_only_the_failed_line"
+    ]
+    assert "logger='flight_cli._http'" in seen[0][0]
