@@ -106,3 +106,17 @@ def test_a_redirect_to_a_malformed_address_is_one_line(monkeypatch: pytest.Monke
     assert isinstance(result.exception, SystemExit), repr(result.exception)
     assert result.exit_code == 1
     assert result.stderr == f"{_UNREADABLE} (InvalidURL)\n"
+
+
+@pytest.mark.parametrize(
+    ("charset", "error"), [("base64", "AssertionError"), ("rot13", "TypeError")]
+)
+def test_an_answer_whose_charset_is_no_text_encoding_is_one_line(
+    monkeypatch: pytest.MonkeyPatch, charset: str, error: str
+) -> None:
+    head = f"HTTP/1.1 503 Busy\r\nContent-Type: text/plain; charset={charset}\r\n\r\n"
+    result = _whoami_answered_with(monkeypatch, head.encode() + b"SECRET")
+
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert result.exit_code == 1
+    assert result.stderr == f"{_UNREADABLE} ({error})\n"
