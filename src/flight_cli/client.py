@@ -287,10 +287,12 @@ class MatrixClient:
         """Run any flavor of search. Returns SearchResult or CalendarResult
         depending on the search variant. A calendar answer with no priced day is
         asked for again, up to `_CALENDAR_BROWNOUT_RETRIES` more times, and the
-        last answer is returned if none is priced."""
+        last answer is returned if none is priced. A calendar with `beside_pairs`
+        set is asked once: its empty answer is final."""
         body = to_wire(search).as_json()
         res = await self._execute_body(search, body, cache=cache)
-        for _ in range(_CALENDAR_BROWNOUT_RETRIES):
+        once = isinstance(search, CalendarSearch) and search.beside_pairs
+        for _ in range(0 if once else _CALENDAR_BROWNOUT_RETRIES):
             if not (isinstance(res, CalendarResult) and is_empty_calendar(res)):
                 break
             await anyio.sleep(_CALENDAR_BROWNOUT_DELAY_S)

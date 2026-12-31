@@ -2243,7 +2243,8 @@ def _run_calendar(
         # query ask the one currency the merge can compare fares in.
         search = with_fanout_currency(search)
         subs = split_calendar_search(search, max_per_query)
-        floor = search if len(search.legs) == _ROUND_TRIP_LEGS else None
+        if len(search.legs) == _ROUND_TRIP_LEGS:
+            floor = search.model_copy(update={"beside_pairs": True})
     n = len(subs) + (1 if floor is not None else 0)
     multi = bool(subs)  # split returns [] when one query already covers the request
     conc = min(n, max(1, max_concurrency)) if multi else 3
