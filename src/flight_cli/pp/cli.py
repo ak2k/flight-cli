@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sys
+import warnings
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -24,7 +25,7 @@ from rich.table import Table
 
 from .. import _envelope
 from .._console_text import safe_text as _safe_text
-from ..providers.base import award_run
+from ..providers.base import award_run, exception_reason
 from ..providers.registry import gather_awards
 from .auth import (
     TOKENS_PATH,
@@ -122,10 +123,22 @@ def seats_whoami() -> None:
     console.print(f"[green]Seats.aero key configured[/] (source: {_safe_text(source)})")
 
     # Probe the quota. We import lazily to avoid pulling httpx unless asked.
+    import httpx  # noqa: PLC0415 - lazy, like the client below
+
     from ..providers.seats_aero.client import SeatsAeroClient, SeatsAeroError  # noqa: PLC0415
 
     async def _probe() -> None:
-        async with SeatsAeroClient(api_key=key) as c:
+        try:
+            client = SeatsAeroClient(api_key=key)
+        except Exception as e:
+            # Type only: the error for a malformed proxy URL can quote its password.
+            err.print(
+                "[red]Probe failed: the HTTP client cannot use the key, proxy or TLS settings "
+                f"({_safe_text(type(e).__name__)})[/]",
+                soft_wrap=True,
+            )
+            raise typer.Exit(1) from e
+        async with client as c:
             try:
                 # Smallest-possible call: JFK-LHR, today, take=1, no trips.
                 await c.search(
@@ -139,6 +152,24 @@ def seats_whoami() -> None:
             except SeatsAeroError as e:
                 err.print(f"[red]Probe failed: HTTP {e.status:d}[/]")
                 raise typer.Exit(1) from e
+            except httpx.HTTPError as e:
+                # An answer that breaks HTTP framing is quoted in the error, as a
+                # bytearray that can hold the body.
+                reason = exception_reason(e).partition(": bytearray(")[0]
+                # soft_wrap: one line at any terminal width.
+                err.print(f"[red]Probe failed: {_safe_text(reason)}[/]", soft_wrap=True)
+                raise typer.Exit(1) from e
+            except Exception as e:
+                # The answer picks its own charset and nesting, so its decoders can
+                # raise any type: RecursionError on deep JSON, TypeError on rot13.
+                # Type only: a ValidationError's text runs over several lines
+                # and quotes the body.
+                err.print(
+                    "[red]Probe failed: the answer was not one this CLI can read "
+                    f"({_safe_text(type(e).__name__)})[/]",
+                    soft_wrap=True,
+                )
+                raise typer.Exit(1) from e
             rl = c.last_rate_limit
             if rl is None:
                 console.print("[yellow]No rate-limit headers returned.[/]")
@@ -148,7 +179,11 @@ def seats_whoami() -> None:
                     f"(resets in {rl.reset_seconds:d}s)"
                 )
 
-    anyio.run(_probe)
+    with warnings.catch_warnings():
+        # http.cookiejar reports a cookie it cannot parse as a UserWarning that
+        # holds a traceback.
+        warnings.simplefilter("ignore", UserWarning)
+        anyio.run(_probe)
 
 
 @seats_auth_app.command("logout")
@@ -908,12 +943,13 @@ def _fmt_funding(award_flights: list[AwardFlight], cabins: tuple[str, ...] = ())
     """
     winners: list[tuple[int, float, str, list[str], str, int | None]] = []
     for cab in cabins:
-        for pick in (
-            _best_award_for_cabin(award_flights, cab),
-            _basic_economy_award_for_cabin(award_flights, cab),
-        ):
-            if pick is not None:
-                winners.append(pick)
+        # The pick `_fmt_award_cell` shows: basic economy only when the cabin
+        # has nothing unrestricted.
+        pick = _best_award_for_cabin(award_flights, cab) or _basic_economy_award_for_cabin(
+            award_flights, cab
+        )
+        if pick is not None:
+            winners.append(pick)
     sources: list[list[str]] = (
         [w[3] for w in winners] if cabins else [af.funding_banks for af in award_flights]
     )
@@ -1128,6 +1164,8 @@ def _serialize_award(af: AwardFlight) -> dict[str, Any]:
                 "miles": c.miles,
                 "tax_usd": c.tax_usd,
                 "tax_currency": c.tax_currency,
+                "is_basic_economy": c.is_basic_economy,
+                "remaining_seats": c.remaining_seats,
             }
             for c in af.cabins
         ],
