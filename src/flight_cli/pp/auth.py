@@ -18,13 +18,17 @@ import os
 import re
 import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import httpx
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
 
 _JWT_PARTS = 3  # header.payload.signature
 _JsonDict = dict[str, Any]
@@ -253,6 +257,27 @@ SUPABASE_PROJECT_REF = "hxjqzkcirzhjvtubefie"
 SUPABASE_AUTH_COOKIE_PREFIX = f"sb-{SUPABASE_PROJECT_REF}-auth-token"
 
 
+@contextmanager
+def _decoding_session() -> Generator[None]:
+    """Turn a session that does not decode into a PPAuthError, which the browser
+    login polls past. The message names the failure's type alone, since the
+    session holds a bearer token. No OSError is caught."""
+    try:
+        yield
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:
+        raise PPAuthError(f"The PointsPath session cannot be read ({type(e).__name__})") from e
+
+
+def _field[T](obj: _JsonDict, key: str, *kinds: type[T]) -> T | None:
+    """`obj[key]`, or None when it is absent or null. A value of another type is a
+    TypeError, a falsy one too: a caller's `or` would take it for an absent one."""
+    value = obj.get(key)
+    # The exact type, since a JSON true or false is an int to isinstance.
+    if value is not None and type(value) not in kinds:
+        raise TypeError(f"{key} is of the wrong type")
+    return value
+
+
 def _tokens_from_supabase_payload(payload: _JsonDict) -> Tokens:
     """Build Tokens from the JSON object Supabase stores in its session cookie
     or returns from /auth/v1/token: {access_token, refresh_token, user, ...}.
@@ -263,16 +288,27 @@ def _tokens_from_supabase_payload(payload: _JsonDict) -> Tokens:
         raise PPAuthError("access_token is not a JWT (expected 3 dot-separated parts)")
     claims_payload = parts[1] + "=" * (-len(parts[1]) % 4)
     claims: _JsonDict = json.loads(base64.urlsafe_b64decode(claims_payload))
-    user: _JsonDict = payload.get("user") or {}
+    # Before the checks below, whose errors do not say that the expiry is unusable.
     try:
         expires_at = _expires_at(payload.get("expires_at") or claims.get("exp") or 0)
     except ValueError as e:
         raise PPAuthError(f"The session holds an unusable expiry: {e}") from e
+    # save_tokens cannot encode every value the decoder reads, and runs outside the guard.
+    user = cast("_JsonDict", _field(payload, "user", dict) or {})
+    refresh_token = _field(payload, "refresh_token", str) or ""
+    # Both sources are read even when the first has a value, which would otherwise
+    # hide a malformed claim.
+    emails = [_field(source, "email", str) for source in (user, claims)]
+    # Outside the handler above, which would quote an expiry the session does not use.
+    for source, key in ((payload, "expires_at"), (claims, "exp")):
+        expiry = _field(source, key, int, float, str)
+        if expiry is not None:
+            _ = _expires_at(expiry)
     return Tokens(
         access_token=access,
-        refresh_token=payload.get("refresh_token") or "",
+        refresh_token=refresh_token,
         expires_at=expires_at,
-        user_email=user.get("email") or claims.get("email"),
+        user_email=emails[0] or emails[1],
     )
 
 
@@ -304,16 +340,17 @@ def tokens_from_supabase_cookies(cookies: list[dict[str, Any]]) -> Tokens:
             f"No {SUPABASE_AUTH_COOKIE_PREFIX}.* cookies found "
             "(is the browser logged into PointsPath?)",
         )
-    joined = "".join(by_idx[i] for i in sorted(by_idx))
-    if joined.startswith("base64-"):
-        # @supabase/ssr writes the URL-safe alphabet; standard values pass through.
-        encoded = joined.removeprefix("base64-").replace("-", "+").replace("_", "/")
-        decoded = base64.b64decode(encoded + "==", validate=False)
-        raw_json = decoded.decode("utf-8")
-    else:
-        raw_json = joined
-    payload: _JsonDict = json.loads(raw_json)
-    t = _tokens_from_supabase_payload(payload)
+    with _decoding_session():
+        joined = "".join(by_idx[i] for i in sorted(by_idx))
+        if joined.startswith("base64-"):
+            # @supabase/ssr writes the URL-safe alphabet; standard values pass through.
+            encoded = joined.removeprefix("base64-").replace("-", "+").replace("_", "/")
+            decoded = base64.b64decode(encoded + "==", validate=False)
+            raw_json = decoded.decode("utf-8")
+        else:
+            raw_json = joined
+        payload: _JsonDict = json.loads(raw_json)
+        t = _tokens_from_supabase_payload(payload)
     save_tokens(t)
     return t
 
@@ -324,8 +361,9 @@ def import_from_tokens_file(path: Path) -> Tokens:
     Accepts the shape we already produce in /tmp/pp_tokens.json:
       {access_token, refresh_token, supabase_url?, user?}
     """
-    raw: _JsonDict = json.loads(Path(path).read_text())
-    t = _tokens_from_supabase_payload(raw)
+    with _decoding_session():
+        raw: _JsonDict = json.loads(Path(path).read_text())
+        t = _tokens_from_supabase_payload(raw)
     save_tokens(t)
     return t
 

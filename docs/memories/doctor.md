@@ -46,12 +46,13 @@ fails.
 | `error` | no | anything else, as `Type: message` |
 
 The SPA check makes `_bootstrap_from_spa`'s two GETs itself and reads each
-status first. The bootstrap reads the body of whatever answered, so a 503
-homepage would otherwise read as "no bundle in the page", a shape change.
-When Matrix refuses the key in use, the client refetches the page that way,
-by its body alone. A refetch that finds no key therefore takes
-`matrix-spa-key`'s cause. If `matrix-spa-key` passed, it is `upstream`: the
-page served a key moments earlier, so it is failing now, not changed.
+status first, so a 503 homepage is an outage, not a shape change, and each
+error status gets its own cause. The bootstrap reads each status first too,
+but raises one `ApiKeyResolutionError` with no cause for any error status.
+When Matrix refuses the key in use, the client refetches the page through the
+bootstrap. A refetch that finds no key therefore takes `matrix-spa-key`'s
+cause. If `matrix-spa-key` passed, it is `upstream`: the page served a key
+moments earlier, so it is failing now, not changed.
 
 ## Exit codes
 
