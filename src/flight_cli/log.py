@@ -21,6 +21,8 @@ import stamina.instrumentation
 import structlog
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from stamina.instrumentation import RetryDetails
     from structlog.stdlib import BoundLogger
     from structlog.typing import EventDict, Processor, WrappedLogger
@@ -251,6 +253,10 @@ _WRITES = frozenset(
     | {"fatal", "info", "log", "msg", "warn", "warning"}
 )
 
+# The factory last used for a name and the logger it made, while structlog is
+# configured to cache loggers.
+_MADE: dict[str, tuple[object, WrappedLogger]] = {}
+
 
 def _has_the_methods_of(base: type, logger: object) -> bool:
     """Whether each method a line passes through in stdlib `logging` is stdlib's.
@@ -263,80 +269,89 @@ def _has_the_methods_of(base: type, logger: object) -> bool:
     )
 
 
-def _write(
-    stand_in: _DroppingLogger, name: str, method: str, /, *args: object, **kwargs: Any
-) -> None:
-    """Write one line to the logger the configured factory makes now, or drop it."""
-    # `Exception`, the trade `_LiveStderr.write` makes: a closed stream raises
-    # ValueError, a broken one OSError, a host's logger anything.
-    with suppress(Exception):
-        real = structlog.get_config()["logger_factory"](name)
-        if isinstance(extra := kwargs.get("extra"), dict):
-            # structlog's `wrap_for_formatter` puts the logger it was given in the
-            # record. The stand-in would tie a pickled record to this package.
-            kwargs["extra"] = {
-                key: real if value is stand_in else value
-                for key, value in cast("dict[str, object]", extra).items()
-            }
-        finder: object = real
-        while _has_the_methods_of(logging.LoggerAdapter, finder):
-            finder = cast("logging.LoggerAdapter[Any]", finder).logger
-        inner: list[str] = []
-        frame = inspect.currentframe()
-        while frame and str(frame.f_globals.get("__name__")).startswith("structlog"):
-            inner.append(frame.f_code.co_name)
-            frame = frame.f_back
-        # A host's `%(funcName)s` names what `findCaller` finds. stdlib's counts
-        # frames, so it stops at this one unless told how many to step over.
-        # structlog's goes by module name and would step over that many too many.
-        counts = False
-        if _has_the_methods_of(logging.Logger, finder):
-            with suppress(Exception):  # stdlib writes a line whose caller it cannot find
-                counts = cast("logging.Logger", finder).findCaller(False, 1)[2] in inner
-        if counts:
-            kwargs["stacklevel"] = len(inner) + kwargs.get("stacklevel", 1)
-        getattr(real, method)(*args, **kwargs)
+def _as_structlog[**P, R](function: Callable[P, R]) -> Callable[P, R]:
+    """`function`, run under structlog's module name.
+
+    structlog names a line's caller by stepping over the frames of modules named
+    like its own. It reads the name in the function's globals, here a copy, so
+    `function` sees no name this module binds later. `__module__` stays this
+    module's, for pickle."""
+    code = cast("FunctionType", function).__code__
+    renamed = FunctionType(code, {**globals(), "__name__": "structlog"})
+    renamed.__module__ = __name__
+    return cast("Callable[P, R]", renamed)
 
 
-# structlog names a line's caller by stepping over the frames of modules named
-# like its own, and `_write` runs below those frames, so it takes that name.
-_write_as_structlog = FunctionType(_write.__code__, {**globals(), "__name__": "structlog"})
+@_as_structlog
+def _count_frames(logger: WrappedLogger, _method: str, line: Any) -> Any:
+    """The last processor of a line for stdlib: have its record name the caller.
+
+    stdlib's search for the caller counts frames, so it stops at structlog's
+    unless told how many to step over. structlog's own goes by module name, and
+    would step over that many too many."""
+    while _has_the_methods_of(logging.LoggerAdapter, logger):
+        logger = logger.logger
+    stops_here = False
+    if _has_the_methods_of(logging.Logger, logger):
+        with suppress(Exception):  # stdlib writes a line whose caller it cannot find
+            stops_here = logger.findCaller(False, 1)[2] == "_count_frames"
+    if not stops_here:
+        return line
+    # This frame and `_process_event` are gone when structlog calls the logger.
+    depth, frame = -2, inspect.currentframe()
+    while frame and str(frame.f_globals.get("__name__")).startswith("structlog"):
+        depth, frame = depth + 1, frame.f_back
+    args: tuple[object, ...] = ()
+    kwargs: dict[str, Any] = {}
+    match line:
+        case str() | bytes() | bytearray():
+            args = (line,)
+        case dict():
+            kwargs = cast("dict[str, Any]", line)
+        case tuple():
+            args, kwargs = cast("tuple[Any, Any]", line)
+        case _:
+            return line  # structlog refuses it
+    return args, {**kwargs, "stacklevel": depth + kwargs.get("stacklevel", 1)}
 
 
-class _DroppingLogger:
-    """The logger under this package's module loggers: the one the configured
-    factory makes NOW, with a line it cannot write dropped.
+@_as_structlog
+def _log(name: str, method: str, /, *args: object, **kwargs: object) -> None:
+    """Log one line as structlog would, or drop it.
 
-    `configure()` installs a stream that drops such a line. A library caller
-    never calls it and is on structlog's default, stdout, where a broken or full
-    stream raises out of the request the line was describing. Everything that is
-    not a write is the real logger's own, for a host's processors to read."""
-
-    def __init__(self, name: str) -> None:
-        self._name = name
-
-    def __getattr__(self, attr: str) -> object:
-        # `copy` and `pickle` look these up, on an instance with no `_name` yet.
-        if attr.startswith("__"):
-            raise AttributeError(attr)
-        if attr not in _WRITES:
-            try:
-                real = structlog.get_config()["logger_factory"](self._name)
-            except Exception as e:
-                # A processor is reading the logger; structlog drops its line on this.
-                raise structlog.DropEvent from e
-            return getattr(real, attr)
-
-        return partial(_write_as_structlog, self, self._name, attr)
+    `configure()` installs a stream that drops a line it cannot write. A library
+    caller never calls it: its lines go to structlog's default, stdout, or through
+    a host's own processors and logger, and an error there would come out of the
+    request the line was describing. So the guard is around all of it."""
+    with suppress(Exception, structlog.DropEvent):
+        # Read once: another thread may configure structlog while a processor runs,
+        # and the new factory's logger may not take what the old renderer makes.
+        config = structlog.get_config()
+        factory = config["logger_factory"]
+        caches = config["cache_logger_on_first_use"]
+        made_by, logger = _MADE.get(name, (None, None)) if caches else (None, None)
+        if made_by is not factory:
+            logger = factory(name)
+            if caches:
+                _MADE[name] = factory, logger
+        processors = config["processors"]
+        if isinstance(logger, (logging.Logger, logging.LoggerAdapter)):
+            processors = [*processors, _count_frames]
+        context = config["context_class"]({})
+        bound = config["wrapper_class"](logger, processors=processors, context=context)
+        getattr(bound, method)(*args, **kwargs)
 
 
 def get_logger(name: str) -> BoundLogger:
     """A module's structlog logger, whose lines are dropped when they cannot be
-    written, whether or not `configure()` ran. It changes no structlog setting."""
-    # Never cached: `_DroppingLogger` asks for the factory of the moment, and a
-    # cached logger would hand it a line rendered by an earlier configuration.
-    logger = structlog.wrap_logger(_DroppingLogger(name), cache_logger_on_first_use=False)
-    return cast("BoundLogger", logger)
+    logged, whether or not `configure()` ran. It changes no structlog setting.
+
+    Only a line logged on it directly is guarded: `bind` returns structlog's own
+    bound logger."""
+    logger: BoundLogger = structlog.get_logger(name)
+    # An instance attribute comes before the proxy's `__getattr__`.
+    vars(logger).update({method: partial(_log, name, method) for method in _WRITES})
+    return logger
 
 
 def _retry_logged(details: RetryDetails) -> None:

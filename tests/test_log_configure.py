@@ -19,6 +19,7 @@ import json
 import logging
 import pickle
 import sys
+import threading
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast, override
 
@@ -536,7 +537,7 @@ def _answers(cache_dir: Path) -> object:
 
     try:
         return anyio.run(ask)
-    except Exception as e:
+    except (Exception, structlog.DropEvent) as e:
         return type(e).__name__
 
 
@@ -752,6 +753,144 @@ def test_a_hosts_record_carries_the_hosts_own_logger() -> None:
     _route_to(logger, structlog.stdlib.ProcessorFormatter.wrap_for_formatter)
     _http.log.warning("host_line")
     assert [vars(record)["_logger"] for record in handler.records] == [logger]
+
+
+def test_a_request_is_answered_when_a_hosts_code_fails_on_a_cache_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whatever part of a host's configuration fails: a processor that writes to
+    the broken stdout, a renderer, or a wrapper that drops a line too early."""
+
+    def tee(_logger: object, _method: str, event_dict: EventDict) -> EventDict:
+        sys.stdout.write(event_dict["event"])
+        return event_dict
+
+    def refuse(_logger: object, _method: str, _event_dict: EventDict) -> str:
+        message = "surrogates not allowed"
+        raise ValueError(message)
+
+    class _Dropping(structlog.BoundLogger):
+        def debug(self, event: str, **kw: Any) -> None:
+            self._process_event("debug", event, kw)
+
+    def drop(_logger: object, _method: str, _event_dict: EventDict) -> str:
+        raise structlog.DropEvent
+
+    stdout = _BrokenStdout()
+    monkeypatch.setattr(sys, "stdout", stdout)
+    got: dict[str, object] = {}
+    for processor, wrapper in (
+        (tee, structlog.BoundLogger),
+        (refuse, structlog.BoundLogger),
+        (drop, _Dropping),
+    ):
+        structlog.configure(processors=[processor], wrapper_class=wrapper)
+        got[processor.__name__] = _answers(tmp_path / processor.__name__)
+    assert got == {name: [{"n": 1}, {"n": 1}] for name in ("tee", "refuse", "drop")}
+    assert stdout.refused == "cache_hit"
+
+
+def test_a_request_is_answered_when_a_hosts_wrapper_reads_a_logger_that_cannot_be_made(
+    tmp_path: Path,
+) -> None:
+    class _Named(structlog.stdlib.BoundLogger):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self._context["logger"] = self.name
+
+    def factory(*_args: object) -> logging.Logger:
+        raise FileNotFoundError(2, "No such file or directory", "gone/app.log")
+
+    root = tmp_path / "root-is-a-file"
+    root.write_text("")
+    structlog.configure(wrapper_class=_Named, logger_factory=factory)
+    assert _answers(root) == [{"n": 1}, {"n": 1}]
+
+
+def test_a_line_in_flight_is_written_by_the_configuration_it_began_under() -> None:
+    """Another thread turns the host's log from text to bytes while a processor
+    runs. The new factory's logger would refuse the text."""
+    from flight_cli import _http
+
+    text, raw = io.StringIO(), io.BytesIO()
+
+    def to_bytes(event_dict: object, **_options: object) -> bytes:
+        return json.dumps(event_dict).encode()
+
+    def reconfigure() -> None:
+        structlog.configure(
+            processors=[structlog.processors.JSONRenderer(to_bytes)],
+            logger_factory=structlog.BytesLoggerFactory(raw),
+        )
+
+    def interrupted(_logger: object, _method: str, event_dict: EventDict) -> EventDict:
+        other = threading.Thread(target=reconfigure)
+        other.start()
+        other.join()
+        return event_dict
+
+    structlog.configure(
+        processors=[interrupted, structlog.processors.KeyValueRenderer()],
+        logger_factory=structlog.PrintLoggerFactory(text),
+    )
+    _http.log.warning("in_flight")
+    _http.log.warning("next")
+    assert (text.getvalue(), raw.getvalue()) == ("event='in_flight'\n", b'{"event": "next"}\n')
+
+
+def test_a_hosts_processors_read_the_hosts_own_logger(tmp_path: Path) -> None:
+    """A host that routes by logger looks each one up in its own table."""
+    logger, handler = logging.Logger("host"), _Keeping()
+    logger.addHandler(handler)
+    routes = {logger: "matrix"}
+
+    def route(real: logging.Logger, _method: str, event_dict: EventDict) -> EventDict:
+        return {"event": event_dict["event"], "route": routes[real]}
+
+    _route_to(logger, route, structlog.processors.KeyValueRenderer())
+    assert _answers(tmp_path) == [{"n": 1}, {"n": 1}]
+    assert handler.lines == ["event='cache_hit' route='matrix'"]
+
+
+def test_a_hosts_factory_makes_one_logger_for_each_line_or_one_when_it_caches() -> None:
+    """A factory may add a handler or open a file each time it is called, as
+    structlog calls it: for each line, or once when the host asks for a cache."""
+    from flight_cli import _http
+
+    made: list[object] = []
+    handler = _Keeping()
+
+    def factory(*args: object) -> logging.Logger:
+        made.append(args)
+        logger = logging.Logger("host")
+        logger.addHandler(handler)
+        return logger
+
+    counts: dict[bool, int] = {}
+    for caches in (False, True):
+        made.clear()
+        for renderer in (
+            structlog.processors.KeyValueRenderer(),
+            structlog.processors.JSONRenderer(),
+        ):
+            structlog.configure(
+                processors=[
+                    structlog.stdlib.filter_by_level,
+                    structlog.stdlib.add_logger_name,
+                    renderer,
+                ],
+                wrapper_class=structlog.stdlib.BoundLogger,
+                logger_factory=factory,
+                cache_logger_on_first_use=caches,
+            )
+            _http.log.warning("host_line")
+        counts[caches] = len(made)
+    assert counts == {False: 2, True: 1}
+    assert made == [("flight_cli._http",)]
+    assert handler.lines == ["event='host_line' logger='host'", _JSON_LINE] * 2
+
+
+_JSON_LINE = '{"event": "host_line", "logger": "host"}'
 
 
 def test_a_handler_that_fails_after_another_wrote_the_line_repeats_no_line() -> None:

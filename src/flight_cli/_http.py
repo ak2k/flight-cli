@@ -8,7 +8,6 @@ import json
 import os
 import pathlib
 import re
-from contextlib import suppress
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, cast, override
 
@@ -181,9 +180,7 @@ class HttpTransport:
                 size_limit=CACHE_SIZE_LIMIT_BYTES,
             )
         except Exception as e:  # noqa: BLE001 — opening the cache must never fail a request
-            # A host's processor or renderer can fail as well as the write.
-            with suppress(Exception):
-                log.warning("cache_open_failed", dir=str(self._cache_dir), error=str(e))
+            log.warning("cache_open_failed", dir=str(self._cache_dir), error=str(e))
         self._cache_read = cache_read
         self._cache_write = cache_write
         self._cache_ttl = cache_ttl
