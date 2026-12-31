@@ -286,7 +286,16 @@ class _DroppingLogger:
                     frame = frame.f_back if frame else None
                     while frame and str(frame.f_globals.get("__name__")).startswith("structlog"):
                         depth, frame = depth + 1, frame.f_back
-                    kwargs["stacklevel"] = depth + cast("int", kwargs.get("stacklevel", 1))
+                    level = depth + cast("int", kwargs.get("stacklevel", 1))
+                    try:
+                        getattr(real, attr)(*args, **{**kwargs, "stacklevel": level})
+                    except TypeError as e:
+                        # A host's override that does not take the keyword refused
+                        # the call before it wrote anything: call it without.
+                        if "stacklevel" not in str(e):
+                            raise
+                    else:
+                        return
                 getattr(real, attr)(*args, **kwargs)
 
         return write

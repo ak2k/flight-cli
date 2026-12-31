@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
-    from structlog.typing import EventDict
+    from structlog.typing import EventDict, Processor
 
 _MODULE_LOGGER = "flight_cli._gflight_ids"
 
@@ -577,3 +577,51 @@ def test_a_request_is_answered_when_a_hosts_logger_factory_fails(tmp_path: Path)
     )
     assert _answers(tmp_path) == [{"n": 1}, {"n": 1}]
     assert "flight_cli._http" in asked
+
+
+def _route_to(logger: object, *processors: Processor) -> None:
+    """Configure structlog as a host whose lines all go to `logger`."""
+    structlog.configure(
+        processors=processors or [structlog.processors.KeyValueRenderer()],
+        wrapper_class=structlog.stdlib.BoundLogger,
+        logger_factory=lambda *_args: logger,
+    )
+
+
+class _Keeping(logging.StreamHandler[io.StringIO]):
+    """Keeps each record and each line. `emit` stays stdlib's, because a formatter
+    that walks the stack would name an override of it as the caller."""
+
+    def __init__(self) -> None:
+        super().__init__(io.StringIO())
+        self.records: list[logging.LogRecord] = []
+
+    @override
+    def filter(self, record: logging.LogRecord) -> bool:
+        self.records.append(record)
+        return True
+
+    @property
+    def lines(self) -> list[str]:
+        return self.stream.getvalue().splitlines()
+
+
+def test_a_hosts_logger_that_takes_no_stacklevel_gets_each_line_once() -> None:
+    from flight_cli import _http
+
+    class _NarrowLog(logging.Logger):
+        @override
+        def _log(self, level: int, msg: object, args: Any, extra: Any = None) -> None:  # pyright: ignore[reportIncompatibleMethodOverride] - the narrowness under test
+            super()._log(level, msg, args, extra=extra)
+
+    class _NarrowWarning(logging.Logger):
+        @override
+        def warning(self, msg: object, *args: object) -> None:  # pyright: ignore[reportIncompatibleMethodOverride] - the narrowness under test
+            super().warning(msg, *args)
+
+    for narrow in (_NarrowLog, _NarrowWarning):
+        logger, handler = narrow("host"), _Keeping()
+        logger.addHandler(handler)
+        _route_to(logger)
+        _http.log.warning("host_line")
+        assert handler.lines == ["event='host_line'"], narrow
