@@ -120,3 +120,28 @@ def test_an_answer_whose_charset_is_no_text_encoding_is_one_line(
     assert isinstance(result.exception, SystemExit), repr(result.exception)
     assert result.exit_code == 1
     assert result.stderr == f"{_UNREADABLE} ({error})\n"
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "error"),
+    [
+        ("https_proxy", "socks://127.0.0.1:1080", "ValueError"),
+        ("https_proxy", "http://me:SEC/RET@127.0.0.1:1080", "InvalidURL"),
+        ("SSL_CERT_FILE", "/nonexistent.pem", "FileNotFoundError"),
+    ],
+)
+def test_a_setting_the_http_client_refuses_is_one_line_without_its_value(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str, error: str
+) -> None:
+    monkeypatch.setenv(auth.API_KEY_ENV, "pro_fake")
+    monkeypatch.setenv("no_proxy", "")  # "*" would leave the proxy unread
+    monkeypatch.setenv(name, value)
+    # No request is due, so one that is sent fails here and not on the network.
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", None)
+    result = CliRunner().invoke(cli.app, ["auth", "seats-aero", "whoami"])
+
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert result.exit_code == 1
+    assert result.stderr == (
+        f"Probe failed: the HTTP client cannot use the key, proxy or TLS settings ({error})\n"
+    )

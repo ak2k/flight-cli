@@ -127,7 +127,17 @@ def seats_whoami() -> None:
     from ..providers.seats_aero.client import SeatsAeroClient, SeatsAeroError  # noqa: PLC0415
 
     async def _probe() -> None:
-        async with SeatsAeroClient(api_key=key) as c:
+        try:
+            client = SeatsAeroClient(api_key=key)
+        except Exception as e:
+            # Type only: the error for a malformed proxy URL can quote its password.
+            err.print(
+                "[red]Probe failed: the HTTP client cannot use the key, proxy or TLS settings "
+                f"({_safe_text(type(e).__name__)})[/]",
+                soft_wrap=True,
+            )
+            raise typer.Exit(1) from e
+        async with client as c:
             try:
                 # Smallest-possible call: JFK-LHR, today, take=1, no trips.
                 await c.search(
