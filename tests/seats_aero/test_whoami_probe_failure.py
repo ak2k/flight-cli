@@ -86,3 +86,13 @@ def test_a_badly_framed_answer_is_not_quoted(
 
     assert result.exit_code == 1
     assert result.stderr == f"Probe failed: {reason}\n"
+
+
+def test_an_answer_nested_past_the_json_decoders_limit_is_one_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = _whoami_answered_with(monkeypatch, b"HTTP/1.1 200 OK\r\n\r\n" + b"[" * 200_000)
+
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert result.exit_code == 1
+    assert result.stderr == f"{_UNREADABLE} (RecursionError)\n"

@@ -148,7 +148,8 @@ def seats_whoami() -> None:
                 # soft_wrap: one line at any terminal width.
                 err.print(f"[red]Probe failed: {_safe_text(reason)}[/]", soft_wrap=True)
                 raise typer.Exit(1) from e
-            except ValueError as e:
+            except (ValueError, RecursionError) as e:
+                # RecursionError: JSON nested past the decoder's recursion limit.
                 # Type only: a ValidationError's text runs over several lines
                 # and quotes the body.
                 err.print(
