@@ -943,12 +943,13 @@ def _fmt_funding(award_flights: list[AwardFlight], cabins: tuple[str, ...] = ())
     """
     winners: list[tuple[int, float, str, list[str], str, int | None]] = []
     for cab in cabins:
-        for pick in (
-            _best_award_for_cabin(award_flights, cab),
-            _basic_economy_award_for_cabin(award_flights, cab),
-        ):
-            if pick is not None:
-                winners.append(pick)
+        # The pick `_fmt_award_cell` shows: basic economy only when the cabin
+        # has nothing unrestricted.
+        pick = _best_award_for_cabin(award_flights, cab) or _basic_economy_award_for_cabin(
+            award_flights, cab
+        )
+        if pick is not None:
+            winners.append(pick)
     sources: list[list[str]] = (
         [w[3] for w in winners] if cabins else [af.funding_banks for af in award_flights]
     )
