@@ -13,7 +13,6 @@ every third-party library that logs.
 from __future__ import annotations
 
 import copy
-import functools
 import importlib
 import io
 import json
@@ -143,27 +142,23 @@ def test_a_cached_structlog_logger_writes_to_the_stderr_of_the_moment(
     over `sys.stderr` itself pins whichever stream was installed when the first
     record was emitted.
 
-    Every module here logs through a proxy built at import — `_http.log` is
-    one — and those outlive any one call. A host that replaces and closes the
-    stream it started with then gets `ValueError: I/O operation on closed file`
-    out of its next log line, which is the one thing this module's stdlib half
-    already refuses to do."""
-    from flight_cli import _http
-
-    # Un-cache the module-level proxy so THIS test decides which stream it
-    # binds first; monkeypatch restores whatever the session had after it.
-    monkeypatch.setattr(_http.log, "bind", functools.partial(type(_http.log).bind, _http.log))
+    A host's own logger outlives any one call. A host that replaces and closes
+    the stream it started with then gets `ValueError: I/O operation on closed
+    file` out of its next log line, which is the one thing this module's stdlib
+    half already refuses to do."""
+    # From structlog itself: this package's own loggers are never cached.
+    logger = structlog.get_logger("host")
 
     first = io.StringIO()
     monkeypatch.setattr(sys, "stderr", first)
     log_mod.configure("warning")
-    _http.log.warning("the record that caches the logger")
+    logger.warning("the record that caches the logger")
     assert "the record that caches the logger" in first.getvalue()
 
     second = io.StringIO()
     monkeypatch.setattr(sys, "stderr", second)
     first.close()
-    _http.log.warning("the record after the stream was replaced")
+    logger.warning("the record after the stream was replaced")
     assert "the record after the stream was replaced" in second.getvalue()
 
 
