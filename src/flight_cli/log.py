@@ -252,12 +252,21 @@ _WRITES = frozenset(
 )
 
 
-def _write(name: str, method: str, /, *args: object, **kwargs: Any) -> None:
+def _write(
+    stand_in: _DroppingLogger, name: str, method: str, /, *args: object, **kwargs: Any
+) -> None:
     """Write one line to the logger the configured factory makes now, or drop it."""
     # `Exception`, the trade `_LiveStderr.write` makes: a closed stream raises
     # ValueError, a broken one OSError, a host's logger anything.
     with suppress(Exception):
         real = structlog.get_config()["logger_factory"](name)
+        if isinstance(extra := kwargs.get("extra"), dict):
+            # structlog's `wrap_for_formatter` puts the logger it was given in the
+            # record. The stand-in would tie a pickled record to this package.
+            kwargs["extra"] = {
+                key: real if value is stand_in else value
+                for key, value in cast("dict[str, object]", extra).items()
+            }
         finder: object = real
         while isinstance(finder, logging.LoggerAdapter):
             finder = cast("logging.LoggerAdapter[Any]", finder).logger
@@ -312,7 +321,7 @@ class _DroppingLogger:
                 raise structlog.DropEvent from e
             return getattr(real, attr)
 
-        return partial(_write_as_structlog, self._name, attr)
+        return partial(_write_as_structlog, self, self._name, attr)
 
 
 def get_logger(name: str) -> BoundLogger:

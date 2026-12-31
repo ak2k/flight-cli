@@ -705,3 +705,14 @@ def test_a_hosts_formatter_names_the_function_that_logged() -> None:
         "func_name='test_a_hosts_formatter_names_the_function_that_logged'"
         " module='test_log_configure' event='host_line'"
     ]
+
+
+def test_a_hosts_record_carries_the_hosts_own_logger() -> None:
+    """A log server that unpickles the record may not have this package."""
+    from flight_cli import _http
+
+    logger, handler = logging.Logger("host"), _Keeping()
+    logger.addHandler(handler)
+    _route_to(logger, structlog.stdlib.ProcessorFormatter.wrap_for_formatter)
+    _http.log.warning("host_line")
+    assert [vars(record)["_logger"] for record in handler.records] == [logger]
