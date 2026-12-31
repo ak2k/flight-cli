@@ -843,8 +843,8 @@ def test_a_refused_key_whose_refetch_cannot_connect_is_unreachable(
 def test_a_refused_key_whose_refetch_finds_no_key_takes_the_cause_the_page_showed(
     world: World, monkeypatch: pytest.MonkeyPatch, spa: str, cause: str
 ) -> None:
-    """Matrix refuses the cached key, and the client reads Matrix's page again
-    for a new one without reading its status. In `then-503` the page served
+    """Matrix refuses the cached key, and the client's fetch of a new one from
+    Matrix's page fails with no cause. In `then-503` the page served
     matrix-spa-key a key a moment before it answered the refetch with a 503."""
 
     def page(request: httpx.Request) -> httpx.Response:
