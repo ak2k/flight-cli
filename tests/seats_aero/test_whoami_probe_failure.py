@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import warnings
 from functools import partial
 from typing import TYPE_CHECKING
@@ -17,9 +18,20 @@ from flight_cli.pp import cli as pp_cli
 from flight_cli.providers.seats_aero import auth
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from click.testing import Result
 
 _UNREADABLE = "Probe failed: the answer was not one this CLI can read"
+
+
+@pytest.fixture(autouse=True)
+def no_inherited_client_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The caller's proxy or TLS settings can fail the client before a canned answer."""
+    for name in list(os.environ):
+        if name.lower().endswith("_proxy") or name.startswith("SSL"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("no_proxy", "*")  # else macOS and Windows system proxies apply
 
 
 def test_a_probe_with_no_usable_answer_prints_one_line_and_exits_1(
@@ -62,7 +74,6 @@ def test_a_probe_with_no_usable_answer_prints_one_line_and_exits_1(
 def _whoami_answered_with(monkeypatch: pytest.MonkeyPatch, answer: bytes) -> Result:
     """Run the command against raw bytes that httpx itself parses."""
     monkeypatch.setenv(auth.API_KEY_ENV, "pro_fake")
-    monkeypatch.setenv("no_proxy", "*")  # a proxy would bypass the patched pool
     pool = partial(
         httpcore.AsyncConnectionPool, network_backend=httpcore.AsyncMockBackend([answer])
     )
@@ -161,3 +172,18 @@ def test_a_setting_the_http_client_refuses_is_one_line_without_its_value(
     assert result.stderr == (
         f"Probe failed: the HTTP client cannot use the key, proxy or TLS settings ({error})\n"
     )
+
+
+@pytest.fixture(scope="class")  # set before any function-scoped fixture runs
+def inherited_client_settings() -> Iterator[None]:
+    with pytest.MonkeyPatch.context() as caller:
+        caller.setenv("all_proxy", "socks5://127.0.0.1:9")
+        caller.setenv("SSL_CERT_FILE", "/nonexistent.pem")
+        yield
+
+
+@pytest.mark.usefixtures("inherited_client_settings")
+def test_an_inherited_proxy_or_tls_setting_does_not_reach_these_tests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    test_a_probe_with_no_usable_answer_prints_one_line_and_exits_1(monkeypatch)
