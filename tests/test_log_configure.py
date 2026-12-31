@@ -950,3 +950,21 @@ def test_a_module_logger_copied_under_a_caching_configuration_can_be_pickled(
     except AttributeError as e:
         got = str(e)
     assert got == type(_http.log).__name__
+
+
+def test_a_hosts_own_stacklevel_is_counted_from_the_function_that_logged() -> None:
+    from flight_cli import _http
+
+    def one_further(_logger: object, _method: str, event_dict: EventDict) -> EventDict:
+        return {**event_dict, "stacklevel": 2}
+
+    def log_from_a_helper() -> None:
+        _http.log.warning("host_line")
+
+    logger, handler = logging.Logger("host"), _Keeping()
+    logger.addHandler(handler)
+    _route_to(logger, one_further, structlog.stdlib.render_to_log_kwargs)
+    log_from_a_helper()
+    assert [(record.msg, record.funcName) for record in handler.records] == [
+        ("host_line", "test_a_hosts_own_stacklevel_is_counted_from_the_function_that_logged")
+    ]
