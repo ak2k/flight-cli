@@ -267,7 +267,12 @@ class _DroppingLogger:
         if attr.startswith("__"):
             raise AttributeError(attr)
         if attr not in _WRITES:
-            return getattr(structlog.get_config()["logger_factory"](self._name), attr)
+            try:
+                real = structlog.get_config()["logger_factory"](self._name)
+            except Exception as e:
+                # A processor is reading the logger; structlog drops its line on this.
+                raise structlog.DropEvent from e
+            return getattr(real, attr)
 
         def write(*args: object, **kwargs: object) -> None:
             # `Exception`, the trade `_LiveStderr.write` makes: a closed stream

@@ -34,6 +34,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
+    from structlog.typing import EventDict
+
 _MODULE_LOGGER = "flight_cli._gflight_ids"
 
 
@@ -523,3 +525,55 @@ def test_a_copied_module_logger_still_drops_a_line_it_cannot_write(
     for line, logger in {"deep": copy.deepcopy(_http.log), "unpickled": unpickled}.items():
         logger.warning(line)
         assert line in stdout.refused
+
+
+def _answers(cache_dir: Path) -> object:
+    """What one request sent twice is answered, or the name of what it raised."""
+    from flight_cli import _http
+
+    async def ask() -> list[dict[str, Any]]:
+        t = _http.HttpTransport(cache_dir=cache_dir, rps=1000.0)
+        t._client = httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _request: httpx.Response(200, json={"n": 1}))
+        )
+        async with t:
+            return [await t.post_json("https://example.test/g", {"q": 1}) for _ in range(2)]
+
+    try:
+        return anyio.run(ask)
+    except Exception as e:
+        return type(e).__name__
+
+
+def test_a_request_is_answered_when_a_hosts_renderer_refuses_the_unopenable_cache_line(
+    tmp_path: Path,
+) -> None:
+    refused: list[str] = []
+
+    def render(_logger: object, _method: str, event_dict: EventDict) -> str:
+        refused.append(event_dict["event"])
+        message = "surrogates not allowed"
+        raise ValueError(message)
+
+    root = tmp_path / "root-is-a-file"
+    root.write_text("")
+    structlog.configure(processors=[render])
+    assert _answers(root) == [{"n": 1}, {"n": 1}]
+    assert refused == ["cache_open_failed"]
+
+
+def test_a_request_is_answered_when_a_hosts_logger_factory_fails(tmp_path: Path) -> None:
+    """`filter_by_level` reads the logger before the line is written."""
+    asked: list[object] = []
+
+    def factory(*args: object) -> logging.Logger:
+        asked.extend(args)
+        raise FileNotFoundError(2, "No such file or directory", "gone/app.log")
+
+    structlog.configure(
+        processors=[structlog.stdlib.filter_by_level, structlog.processors.KeyValueRenderer()],
+        wrapper_class=structlog.stdlib.BoundLogger,
+        logger_factory=factory,
+    )
+    assert _answers(tmp_path) == [{"n": 1}, {"n": 1}]
+    assert "flight_cli._http" in asked
