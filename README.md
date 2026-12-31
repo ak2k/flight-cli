@@ -210,6 +210,9 @@ other, and other currencies go in code order.
 Round-trips render one table per leg. The cents-per-mile valuation is for a
 one-way fare. A round-trip or multi-city row prints none, because its fare
 covers more than the leg.
+In `--format json` and `--format envelope`, each cabin of an award carries
+`is_basic_economy` and `remaining_seats` as the provider stated them, and null
+where it did not say.
 
 Award data comes from a provider registry behind a common `AwardProvider`
 interface. Two providers ship today:

@@ -269,6 +269,10 @@ For one `--cabin`, the flags choose the shape:
 | `--cash-only --sellers` | `{search, booking_options}`, `search` being Google's list |
 | `--cash-only --fare-rules` | `{search, fare_rules}`, `search` being Matrix's object |
 
+In either awards shape, each cabin entry also carries `is_basic_economy` and
+`remaining_seats` as the provider stated them; null means the provider did not
+say, not false and not 0.
+
 With awards on, the shape does not depend on the backend, and nothing in it
 names one. Cash-only is the case where the shape names the backend: a list is
 Google's, an object Matrix's. An empty Google board is still Google's answer:
