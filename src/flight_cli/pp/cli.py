@@ -24,7 +24,7 @@ from rich.table import Table
 
 from .. import _envelope
 from .._console_text import safe_text as _safe_text
-from ..providers.base import award_run
+from ..providers.base import award_run, exception_reason
 from ..providers.registry import gather_awards
 from .auth import (
     TOKENS_PATH,
@@ -122,6 +122,8 @@ def seats_whoami() -> None:
     console.print(f"[green]Seats.aero key configured[/] (source: {_safe_text(source)})")
 
     # Probe the quota. We import lazily to avoid pulling httpx unless asked.
+    import httpx  # noqa: PLC0415 - lazy, like the client below
+
     from ..providers.seats_aero.client import SeatsAeroClient, SeatsAeroError  # noqa: PLC0415
 
     async def _probe() -> None:
@@ -138,6 +140,21 @@ def seats_whoami() -> None:
                 )
             except SeatsAeroError as e:
                 err.print(f"[red]Probe failed: HTTP {e.status:d}[/]")
+                raise typer.Exit(1) from e
+            except httpx.HTTPError as e:
+                # soft_wrap: one line at any terminal width.
+                err.print(
+                    f"[red]Probe failed: {_safe_text(exception_reason(e))}[/]", soft_wrap=True
+                )
+                raise typer.Exit(1) from e
+            except ValueError as e:
+                # Type only: a ValidationError's text runs over several lines
+                # and quotes the body.
+                err.print(
+                    "[red]Probe failed: the answer was not one this CLI can read "
+                    f"({_safe_text(type(e).__name__)})[/]",
+                    soft_wrap=True,
+                )
                 raise typer.Exit(1) from e
             rl = c.last_rate_limit
             if rl is None:
