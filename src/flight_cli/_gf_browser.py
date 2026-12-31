@@ -1290,6 +1290,9 @@ def _exit_on_sigint(_signum: int, _frame: types.FrameType | None) -> None:
 def second_ctrl_c_exits(*, armed: bool = True) -> Generator[None]:
     """Make the Ctrl-C that `interrupt_guard` hands back end the process.
 
+    Entered with no `interrupt_guard` inside it, it ends the process on the first
+    Ctrl-C. The cabin fan-out enters it that way (`cli._run_gflight_multi`).
+
     Enter it OUTSIDE `interrupt_guard`, so that the disposition the guard calls
     its previous one is this. A first Ctrl-C that finds no driver open puts that
     disposition back, and the default one raises `KeyboardInterrupt` wherever
