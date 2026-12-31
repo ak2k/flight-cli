@@ -647,3 +647,61 @@ def test_a_used_module_logger_writes_through_a_second_configuration(
     )
     _http.log.warning("second")
     assert written.getvalue() == b'{"event": "second"}\n'
+
+
+def test_a_hosts_records_name_the_function_that_logged(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whichever way the host's logger finds its caller, and through an adapter."""
+    from flight_cli import _http
+
+    monkeypatch.setattr(logging, "_loggerClass", logging.getLoggerClass())
+    structlog.stdlib.LoggerFactory()  # makes structlog's logger class the process's
+
+    class _ByModule(logging.Logger):
+        """A host's own search: past the logging modules, then `stacklevel` more."""
+
+        @override
+        def findCaller(
+            self, stack_info: bool = False, stacklevel: int = 1
+        ) -> tuple[str, int, str, str | None]:
+            frame = sys._getframe(1)
+            while frame.f_back and frame.f_globals["__name__"].startswith(("logging", "structlog")):
+                frame = frame.f_back
+            for _ in range(stacklevel - 1):
+                frame = frame.f_back or frame
+            return frame.f_code.co_filename, frame.f_lineno, frame.f_code.co_name, None
+
+    named: dict[str, str] = {}
+    for cls in (logging.Logger, logging.getLoggerClass(), _ByModule):
+        logger, handler = cls("host"), _Keeping()
+        logger.addHandler(handler)
+        for real in (logger, logging.LoggerAdapter(logging.LoggerAdapter(logger))):
+            _route_to(real)
+            _http.log.warning("host_line")
+            named[f"{cls.__name__} {type(real).__name__}"] = handler.records[-1].funcName
+    here = "test_a_hosts_records_name_the_function_that_logged"
+    assert named == dict.fromkeys(named, here)
+    assert len(named) == 6
+
+
+def test_a_hosts_formatter_names_the_function_that_logged() -> None:
+    """`CallsiteParameterAdder` walks the stack from inside the handler."""
+    from flight_cli import _http
+
+    logger, handler = logging.Logger("host"), _Keeping()
+    logger.addHandler(handler)
+    callsite = structlog.processors.CallsiteParameter
+    handler.setFormatter(
+        structlog.stdlib.ProcessorFormatter(
+            processors=[
+                structlog.processors.CallsiteParameterAdder([callsite.FUNC_NAME, callsite.MODULE]),
+                structlog.stdlib.ProcessorFormatter.remove_processors_meta,
+                structlog.processors.KeyValueRenderer(key_order=["func_name", "module"]),
+            ]
+        )
+    )
+    _route_to(logger, structlog.stdlib.ProcessorFormatter.wrap_for_formatter)
+    _http.log.warning("host_line")
+    assert handler.lines == [
+        "func_name='test_a_hosts_formatter_names_the_function_that_logged'"
+        " module='test_log_configure' event='host_line'"
+    ]

@@ -12,7 +12,9 @@ import inspect
 import logging
 import sys
 from contextlib import suppress
-from typing import TYPE_CHECKING, cast, override
+from functools import partial
+from types import FunctionType
+from typing import TYPE_CHECKING, Any, cast, override
 
 import httpx
 import stamina.instrumentation
@@ -250,6 +252,42 @@ _WRITES = frozenset(
 )
 
 
+def _write(name: str, method: str, /, *args: object, **kwargs: Any) -> None:
+    """Write one line to the logger the configured factory makes now, or drop it."""
+    # `Exception`, the trade `_LiveStderr.write` makes: a closed stream raises
+    # ValueError, a broken one OSError, a host's logger anything.
+    with suppress(Exception):
+        real = structlog.get_config()["logger_factory"](name)
+        finder: object = real
+        while isinstance(finder, logging.LoggerAdapter):
+            finder = cast("logging.LoggerAdapter[Any]", finder).logger
+        # stdlib finds the caller a host's `%(funcName)s` names by counting frames,
+        # so count this one and structlog's. structlog's own logger steps over
+        # them by module name, and a host's own search gets no count from structlog.
+        if isinstance(finder, logging.Logger) and (
+            type(finder).findCaller is logging.Logger.findCaller
+        ):
+            depth, frame = 0, inspect.currentframe()
+            while frame and str(frame.f_globals.get("__name__")).startswith("structlog"):
+                depth, frame = depth + 1, frame.f_back
+            level = depth + kwargs.get("stacklevel", 1)
+            try:
+                getattr(real, method)(*args, **{**kwargs, "stacklevel": level})
+            except TypeError as e:
+                # A host's override that does not take the keyword refused the
+                # call before it wrote anything: call it without.
+                if "stacklevel" not in str(e):
+                    raise
+            else:
+                return
+        getattr(real, method)(*args, **kwargs)
+
+
+# structlog names a line's caller by stepping over the frames of modules named
+# like its own, and `_write` runs below those frames, so it takes that name.
+_write_as_structlog = FunctionType(_write.__code__, {**globals(), "__name__": "structlog"})
+
+
 class _DroppingLogger:
     """The logger under this package's module loggers: the one the configured
     factory makes NOW, with a line it cannot write dropped.
@@ -274,31 +312,7 @@ class _DroppingLogger:
                 raise structlog.DropEvent from e
             return getattr(real, attr)
 
-        def write(*args: object, **kwargs: object) -> None:
-            # `Exception`, the trade `_LiveStderr.write` makes: a closed stream
-            # raises ValueError, a broken one OSError, a host's logger anything.
-            with suppress(Exception):
-                real = structlog.get_config()["logger_factory"](self._name)
-                if isinstance(real, logging.Logger):
-                    # A host's `%(funcName)s` names the module that logged, so
-                    # step over this function and the structlog frames above it.
-                    depth, frame = 1, inspect.currentframe()
-                    frame = frame.f_back if frame else None
-                    while frame and str(frame.f_globals.get("__name__")).startswith("structlog"):
-                        depth, frame = depth + 1, frame.f_back
-                    level = depth + cast("int", kwargs.get("stacklevel", 1))
-                    try:
-                        getattr(real, attr)(*args, **{**kwargs, "stacklevel": level})
-                    except TypeError as e:
-                        # A host's override that does not take the keyword refused
-                        # the call before it wrote anything: call it without.
-                        if "stacklevel" not in str(e):
-                            raise
-                    else:
-                        return
-                getattr(real, attr)(*args, **kwargs)
-
-        return write
+        return partial(_write_as_structlog, self._name, attr)
 
 
 def get_logger(name: str) -> BoundLogger:
