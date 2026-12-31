@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -120,6 +121,21 @@ def test_an_answer_whose_charset_is_no_text_encoding_is_one_line(
     assert isinstance(result.exception, SystemExit), repr(result.exception)
     assert result.exit_code == 1
     assert result.stderr == f"{_UNREADABLE} ({error})\n"
+
+
+def test_a_cookie_the_cookie_jar_cannot_parse_prints_no_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answer = b"HTTP/1.1 503 Busy\r\nSet-Cookie: session=SECRET; Max-Age\r\n\r\n"
+    # The suite turns a warning into an error; a user's run prints it on stderr.
+    with warnings.catch_warnings(record=True) as printed:
+        warnings.simplefilter("always", UserWarning)
+        result = _whoami_answered_with(monkeypatch, answer)
+
+    assert [str(warning.message) for warning in printed] == []
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert result.exit_code == 1
+    assert result.stderr == "Probe failed: HTTP 503\n"
 
 
 @pytest.mark.parametrize(

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sys
+import warnings
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -178,7 +179,11 @@ def seats_whoami() -> None:
                     f"(resets in {rl.reset_seconds:d}s)"
                 )
 
-    anyio.run(_probe)
+    with warnings.catch_warnings():
+        # http.cookiejar reports a cookie it cannot parse as a UserWarning that
+        # holds a traceback.
+        warnings.simplefilter("ignore", UserWarning)
+        anyio.run(_probe)
 
 
 @seats_auth_app.command("logout")
