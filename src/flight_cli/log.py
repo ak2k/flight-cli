@@ -252,6 +252,17 @@ _WRITES = frozenset(
 )
 
 
+def _has_the_methods_of(base: type, logger: object) -> bool:
+    """Whether each method a line passes through in stdlib `logging` is stdlib's.
+
+    A host's override may refuse `stacklevel`, or fail on it after a handler wrote
+    the line, and its own frame would make the count one short."""
+    return isinstance(logger, base) and all(
+        inspect.getattr_static(logger, name, None) is inspect.getattr_static(base, name, None)
+        for name in (*_WRITES, "_log", "process")
+    )
+
+
 def _write(
     stand_in: _DroppingLogger, name: str, method: str, /, *args: object, **kwargs: Any
 ) -> None:
@@ -268,7 +279,7 @@ def _write(
                 for key, value in cast("dict[str, object]", extra).items()
             }
         finder: object = real
-        while isinstance(finder, logging.LoggerAdapter):
+        while _has_the_methods_of(logging.LoggerAdapter, finder):
             finder = cast("logging.LoggerAdapter[Any]", finder).logger
         inner: list[str] = []
         frame = inspect.currentframe()
@@ -279,20 +290,11 @@ def _write(
         # frames, so it stops at this one unless told how many to step over.
         # structlog's goes by module name and would step over that many too many.
         counts = False
-        if isinstance(finder, logging.Logger):
+        if _has_the_methods_of(logging.Logger, finder):
             with suppress(Exception):  # stdlib writes a line whose caller it cannot find
-                counts = finder.findCaller(False, 1)[2] in inner
+                counts = cast("logging.Logger", finder).findCaller(False, 1)[2] in inner
         if counts:
-            level = len(inner) + kwargs.get("stacklevel", 1)
-            try:
-                getattr(real, method)(*args, **{**kwargs, "stacklevel": level})
-            except TypeError as e:
-                # A host's override that does not take the keyword refused the
-                # call before it wrote anything: call it without.
-                if "stacklevel" not in str(e):
-                    raise
-            else:
-                return
+            kwargs["stacklevel"] = len(inner) + kwargs.get("stacklevel", 1)
         getattr(real, method)(*args, **kwargs)
 
 

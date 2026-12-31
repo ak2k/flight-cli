@@ -752,3 +752,46 @@ def test_a_hosts_record_carries_the_hosts_own_logger() -> None:
     _route_to(logger, structlog.stdlib.ProcessorFormatter.wrap_for_formatter)
     _http.log.warning("host_line")
     assert [vars(record)["_logger"] for record in handler.records] == [logger]
+
+
+def test_a_handler_that_fails_after_another_wrote_the_line_repeats_no_line() -> None:
+    """The error names `stacklevel`, as a logger that refuses the keyword would."""
+    from flight_cli import _http
+
+    class _Forwarding(logging.Handler):
+        @override
+        def emit(self, record: logging.LogRecord) -> None:
+            def sink(message: str) -> None: ...
+
+            cast("Any", sink)(record.getMessage(), stacklevel=2)
+
+    logger, handler = logging.Logger("host"), _Keeping()
+    logger.addHandler(handler)
+    logger.addHandler(_Forwarding())
+    _route_to(logger)
+    _http.log.warning("host_line")
+    assert [(record.getMessage(), record.funcName) for record in handler.records] == [
+        (
+            "event='host_line'",
+            "test_a_handler_that_fails_after_another_wrote_the_line_repeats_no_line",
+        )
+    ]
+
+
+def test_a_hosts_own_adapter_is_handed_the_call_structlog_makes() -> None:
+    from flight_cli import _http
+
+    handed: list[object] = []
+
+    class _Strict(logging.LoggerAdapter[logging.Logger]):
+        @override
+        def process(self, msg: object, kwargs: Any) -> tuple[object, Any]:
+            handed.append(dict(kwargs))
+            return msg, kwargs
+
+    logger, handler = logging.Logger("host"), _Keeping()
+    logger.addHandler(handler)
+    _route_to(_Strict(logger))
+    _http.log.warning("host_line")
+    assert handler.lines == ["event='host_line'"]
+    assert handed == [{}]
