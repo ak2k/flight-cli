@@ -32,7 +32,6 @@ import anyio
 import diskcache  # pyright: ignore[reportMissingTypeStubs]  # DIVERGE: no stubs shipped; Profile-B edge
 import httpx
 import stamina.instrumentation
-import structlog
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from . import _api_key, _config, _gf_browser
@@ -60,6 +59,7 @@ from .client import (
 )
 from .domain import Leg, SearchOptions, SpecificDateSearch
 from .fli_bridge import to_fli_filter
+from .log import get_logger
 from .models import SearchResult
 from .pp import auth as pp_auth
 from .pp import client as pp_client
@@ -76,7 +76,7 @@ if TYPE_CHECKING:
 
     from .providers.seats_aero.client import RateLimit
 
-log: BoundLogger = structlog.get_logger(__name__)  # pyright: ignore[reportAny]
+log: BoundLogger = get_logger(__name__)
 
 Status = Literal["pass", "fail", "skip"]
 Cause = Literal[

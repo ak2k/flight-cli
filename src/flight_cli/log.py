@@ -8,10 +8,11 @@ Terminal control bytes in an event's text are dropped before rendering.
 
 from __future__ import annotations
 
+import inspect
 import logging
 import sys
 from contextlib import suppress
-from typing import TYPE_CHECKING, override
+from typing import TYPE_CHECKING, cast, override
 
 import httpx
 import stamina.instrumentation
@@ -19,6 +20,7 @@ import structlog
 
 if TYPE_CHECKING:
     from stamina.instrumentation import RetryDetails
+    from structlog.stdlib import BoundLogger
     from structlog.typing import EventDict, Processor, WrappedLogger
 
 LEVELS: dict[str, int] = {
@@ -241,6 +243,56 @@ def _stderr_logger_factory(*_args: object) -> structlog.PrintLogger:
     return structlog.PrintLogger(file=_LIVE_STDERR)  # pyright: ignore[reportArgumentType]
 
 
+# The methods a structlog wrapper calls on the logger under it to write a line.
+_WRITES = frozenset(
+    {"critical", "debug", "err", "error", "exception", "failure"}
+    | {"fatal", "info", "log", "msg", "warn", "warning"}
+)
+
+
+class _DroppingLogger:
+    """The logger under this package's module loggers: the one the configured
+    factory makes NOW, with a line it cannot write dropped.
+
+    `configure()` installs a stream that drops such a line. A library caller
+    never calls it and is on structlog's default, stdout, where a broken or full
+    stream raises out of the request the line was describing. Everything that is
+    not a write is the real logger's own, for a host's processors to read."""
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+
+    def __getattr__(self, attr: str) -> object:
+        # `copy` and `pickle` look these up, on an instance with no `_name` yet.
+        if attr.startswith("__"):
+            raise AttributeError(attr)
+        if attr not in _WRITES:
+            return getattr(structlog.get_config()["logger_factory"](self._name), attr)
+
+        def write(*args: object, **kwargs: object) -> None:
+            # `Exception`, the trade `_LiveStderr.write` makes: a closed stream
+            # raises ValueError, a broken one OSError, a host's logger anything.
+            with suppress(Exception):
+                real = structlog.get_config()["logger_factory"](self._name)
+                if isinstance(real, logging.Logger):
+                    # A host's `%(funcName)s` names the module that logged, so
+                    # step over this function and the structlog frames above it.
+                    depth, frame = 1, inspect.currentframe()
+                    frame = frame.f_back if frame else None
+                    while frame and str(frame.f_globals.get("__name__")).startswith("structlog"):
+                        depth, frame = depth + 1, frame.f_back
+                    kwargs["stacklevel"] = depth + cast("int", kwargs.get("stacklevel", 1))
+                getattr(real, attr)(*args, **kwargs)
+
+        return write
+
+
+def get_logger(name: str) -> BoundLogger:
+    """A module's structlog logger, whose lines are dropped when they cannot be
+    written, whether or not `configure()` ran. It changes no structlog setting."""
+    return cast("BoundLogger", structlog.wrap_logger(_DroppingLogger(name)))
+
+
 def _retry_logged(details: RetryDetails) -> None:
     """Log a scheduled retry naming its cause by type, and by status for an HTTP
     status error. stamina's default hook logs `repr` of the exception, and
@@ -249,7 +301,7 @@ def _retry_logged(details: RetryDetails) -> None:
     caused_by = type(details.caused_by).__name__
     if isinstance(details.caused_by, httpx.HTTPStatusError):
         caused_by = f"{caused_by} {details.caused_by.response.status_code:d}"
-    structlog.get_logger("flight_cli.retry").warning(
+    get_logger("flight_cli.retry").warning(
         "retry_scheduled",
         callable=details.name,
         retry_num=details.retry_num,

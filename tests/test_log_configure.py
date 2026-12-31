@@ -12,11 +12,13 @@ every third-party library that logs.
 
 from __future__ import annotations
 
+import copy
 import functools
 import importlib
 import io
 import json
 import logging
+import pickle
 import sys
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast, override
@@ -508,3 +510,16 @@ def test_a_hosts_stdlib_logging_keeps_its_names_and_loses_only_the_failed_line(
         "test_a_hosts_stdlib_logging_keeps_its_names_and_loses_only_the_failed_line"
     ]
     assert "logger='flight_cli._http'" in seen[0][0]
+
+
+def test_a_copied_module_logger_still_drops_a_line_it_cannot_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from flight_cli import _http
+
+    unpickled = pickle.loads(pickle.dumps(_http.log))  # noqa: S301 — the test's own bytes
+    stdout = _BrokenStdout()
+    monkeypatch.setattr(sys, "stdout", stdout)
+    for line, logger in {"deep": copy.deepcopy(_http.log), "unpickled": unpickled}.items():
+        logger.warning(line)
+        assert line in stdout.refused

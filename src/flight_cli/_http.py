@@ -8,7 +8,6 @@ import json
 import os
 import pathlib
 import re
-from contextlib import suppress
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, cast, override
 
@@ -17,16 +16,15 @@ import anyio.to_thread
 import diskcache  # pyright: ignore[reportMissingTypeStubs]  # DIVERGE: no stubs shipped; Profile-B edge
 import httpx
 import stamina
-import structlog
 from aiolimiter import AsyncLimiter
 from httpx_curl_cffi import AsyncCurlTransport, CurlOpt
+
+from .log import get_logger
 
 if TYPE_CHECKING:
     from structlog.stdlib import BoundLogger
 
-# structlog.get_logger() is typed Any; pin to BoundLogger so downstream
-# call sites are typed without spreading reportAny across the module.
-log: BoundLogger = structlog.get_logger(__name__)  # pyright: ignore[reportAny]
+log: BoundLogger = get_logger(__name__)
 
 DEFAULT_IMPERSONATE = "chrome"  # alias → latest curl_cffi knows about
 
@@ -182,9 +180,7 @@ class HttpTransport:
                 size_limit=CACHE_SIZE_LIMIT_BYTES,
             )
         except Exception as e:  # noqa: BLE001 — opening the cache must never fail a request
-            # A caller that never configured structlog logs to stdout, which may be broken.
-            with suppress(Exception):
-                log.warning("cache_open_failed", dir=str(self._cache_dir), error=str(e))
+            log.warning("cache_open_failed", dir=str(self._cache_dir), error=str(e))
         self._cache_read = cache_read
         self._cache_write = cache_write
         self._cache_ttl = cache_ttl

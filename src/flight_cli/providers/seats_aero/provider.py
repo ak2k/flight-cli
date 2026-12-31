@@ -21,9 +21,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import anyio
-import structlog
 
 from ..._envelope import narrow
+from ...log import get_logger
 from ..base import (
     AwardFlight,
     CabinAward,
@@ -43,7 +43,7 @@ if TYPE_CHECKING:
     from ..base import LegQuery
     from .models import CachedSearchResponse, SeatsAvailabilityTrip
 
-log: BoundLogger = structlog.get_logger(__name__)  # pyright: ignore[reportAny]
+log: BoundLogger = get_logger(__name__)
 
 
 # Mileage program slug → display name. Seats.aero uses lowercased no-space
