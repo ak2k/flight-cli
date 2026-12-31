@@ -142,10 +142,11 @@ def seats_whoami() -> None:
                 err.print(f"[red]Probe failed: HTTP {e.status:d}[/]")
                 raise typer.Exit(1) from e
             except httpx.HTTPError as e:
+                # An answer that breaks HTTP framing is quoted in the error, as a
+                # bytearray that can hold the body.
+                reason = exception_reason(e).partition(": bytearray(")[0]
                 # soft_wrap: one line at any terminal width.
-                err.print(
-                    f"[red]Probe failed: {_safe_text(exception_reason(e))}[/]", soft_wrap=True
-                )
+                err.print(f"[red]Probe failed: {_safe_text(reason)}[/]", soft_wrap=True)
                 raise typer.Exit(1) from e
             except ValueError as e:
                 # Type only: a ValidationError's text runs over several lines

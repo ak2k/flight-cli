@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING
 
+import httpcore
 import httpx
+import pytest
 from rich.console import Console
 from typer.testing import CliRunner
 
@@ -13,7 +16,7 @@ from flight_cli.pp import cli as pp_cli
 from flight_cli.providers.seats_aero import auth
 
 if TYPE_CHECKING:
-    import pytest
+    from click.testing import Result
 
 _UNREADABLE = "Probe failed: the answer was not one this CLI can read"
 
@@ -53,3 +56,33 @@ def test_a_probe_with_no_usable_answer_prints_one_line_and_exits_1(
         assert isinstance(result.exception, SystemExit), repr(result.exception)
         assert result.exit_code == 1
         assert result.stderr == line + "\n"
+
+
+def _whoami_answered_with(monkeypatch: pytest.MonkeyPatch, answer: bytes) -> Result:
+    """Run the command against raw bytes that httpx itself parses."""
+    monkeypatch.setenv(auth.API_KEY_ENV, "pro_fake")
+    monkeypatch.setenv("no_proxy", "*")  # a proxy would bypass the patched pool
+    pool = partial(
+        httpcore.AsyncConnectionPool, network_backend=httpcore.AsyncMockBackend([answer])
+    )
+    monkeypatch.setattr(httpcore, "AsyncConnectionPool", pool)
+    return CliRunner().invoke(cli.app, ["auth", "seats-aero", "whoami"])
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (b"200 OK\r\nTransfer-Encoding: chunked\r\n\r\nSECRET\r\n", "illegal chunk header"),
+        (b"503 Busy\r\nTransfer-Encoding: chunked\r\n\r\nSECRET\r\n", "illegal chunk header"),
+        (b"200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nSECRET", "malformed chunk footer"),
+        (b"200 OK\r\nSECRET\r\n\r\n", "illegal header line"),
+        (b"SECRET\r\n\r\n", "illegal status line"),
+    ],
+)
+def test_a_badly_framed_answer_is_not_quoted(
+    monkeypatch: pytest.MonkeyPatch, answer: bytes, reason: str
+) -> None:
+    result = _whoami_answered_with(monkeypatch, b"HTTP/1.1 " + answer)
+
+    assert result.exit_code == 1
+    assert result.stderr == f"Probe failed: {reason}\n"
