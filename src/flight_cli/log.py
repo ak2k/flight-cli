@@ -304,7 +304,10 @@ class _DroppingLogger:
 def get_logger(name: str) -> BoundLogger:
     """A module's structlog logger, whose lines are dropped when they cannot be
     written, whether or not `configure()` ran. It changes no structlog setting."""
-    return cast("BoundLogger", structlog.wrap_logger(_DroppingLogger(name)))
+    # Never cached: `_DroppingLogger` asks for the factory of the moment, and a
+    # cached logger would hand it a line rendered by an earlier configuration.
+    logger = structlog.wrap_logger(_DroppingLogger(name), cache_logger_on_first_use=False)
+    return cast("BoundLogger", logger)
 
 
 def _retry_logged(details: RetryDetails) -> None:

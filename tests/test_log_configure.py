@@ -625,3 +625,25 @@ def test_a_hosts_logger_that_takes_no_stacklevel_gets_each_line_once() -> None:
         _route_to(logger)
         _http.log.warning("host_line")
         assert handler.lines == ["event='host_line'"], narrow
+
+
+def test_a_used_module_logger_writes_through_a_second_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`configure()` asks structlog to cache a logger on first use. Processors
+    kept from it would hand this factory a string, and it writes only bytes."""
+    from flight_cli import _http
+
+    def to_bytes(event_dict: object, **_options: object) -> bytes:
+        return json.dumps(event_dict).encode()
+
+    monkeypatch.setattr(sys, "stderr", io.StringIO())
+    log_mod.configure()
+    _http.log.warning("the line that caches the logger")
+    written = io.BytesIO()
+    structlog.configure(
+        processors=[structlog.processors.JSONRenderer(to_bytes)],
+        logger_factory=structlog.BytesLoggerFactory(written),
+    )
+    _http.log.warning("second")
+    assert written.getvalue() == b'{"event": "second"}\n'
