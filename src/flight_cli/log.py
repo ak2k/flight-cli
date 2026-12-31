@@ -348,7 +348,11 @@ def get_logger(name: str) -> BoundLogger:
 
     Only a line logged on it directly is guarded: `bind` returns structlog's own
     bound logger."""
-    logger: BoundLogger = structlog.get_logger(name)
+    # Not cached: the proxy would keep a logger of one configuration for good, in
+    # an attribute that cannot be pickled.
+    logger: BoundLogger = structlog.wrap_logger(
+        None, cache_logger_on_first_use=False, logger_factory_args=(name,)
+    )
     # An instance attribute comes before the proxy's `__getattr__`.
     vars(logger).update({method: partial(_log, name, method) for method in _WRITES})
     return logger

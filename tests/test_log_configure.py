@@ -934,3 +934,19 @@ def test_a_hosts_own_adapter_is_handed_the_call_structlog_makes() -> None:
     _http.log.warning("host_line")
     assert handler.lines == ["event='host_line'"]
     assert handed == [{}]
+
+
+def test_a_module_logger_copied_under_a_caching_configuration_can_be_pickled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`copy` asks the logger for `__deepcopy__`, which has structlog make one."""
+    from flight_cli import _http
+
+    monkeypatch.setattr(sys, "stderr", io.StringIO())
+    log_mod.configure()
+    copy.deepcopy(_http.log)
+    try:
+        got = type(pickle.loads(pickle.dumps(_http.log))).__name__  # noqa: S301 — the test's own bytes
+    except AttributeError as e:
+        got = str(e)
+    assert got == type(_http.log).__name__
