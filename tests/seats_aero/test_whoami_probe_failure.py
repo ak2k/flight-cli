@@ -96,3 +96,13 @@ def test_an_answer_nested_past_the_json_decoders_limit_is_one_line(
     assert isinstance(result.exception, SystemExit), repr(result.exception)
     assert result.exit_code == 1
     assert result.stderr == f"{_UNREADABLE} (RecursionError)\n"
+
+
+def test_a_redirect_to_a_malformed_address_is_one_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _whoami_answered_with(
+        monkeypatch, b"HTTP/1.1 302 Found\r\nLocation: https:login\r\n\r\n"
+    )
+
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert result.exit_code == 1
+    assert result.stderr == f"{_UNREADABLE} (InvalidURL)\n"
