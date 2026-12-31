@@ -270,16 +270,20 @@ def _write(
         finder: object = real
         while isinstance(finder, logging.LoggerAdapter):
             finder = cast("logging.LoggerAdapter[Any]", finder).logger
-        # stdlib finds the caller a host's `%(funcName)s` names by counting frames,
-        # so count this one and structlog's. structlog's own logger steps over
-        # them by module name, and a host's own search gets no count from structlog.
-        if isinstance(finder, logging.Logger) and (
-            type(finder).findCaller is logging.Logger.findCaller
-        ):
-            depth, frame = 0, inspect.currentframe()
-            while frame and str(frame.f_globals.get("__name__")).startswith("structlog"):
-                depth, frame = depth + 1, frame.f_back
-            level = depth + kwargs.get("stacklevel", 1)
+        inner: list[str] = []
+        frame = inspect.currentframe()
+        while frame and str(frame.f_globals.get("__name__")).startswith("structlog"):
+            inner.append(frame.f_code.co_name)
+            frame = frame.f_back
+        # A host's `%(funcName)s` names what `findCaller` finds. stdlib's counts
+        # frames, so it stops at this one unless told how many to step over.
+        # structlog's goes by module name and would step over that many too many.
+        counts = False
+        if isinstance(finder, logging.Logger):
+            with suppress(Exception):  # stdlib writes a line whose caller it cannot find
+                counts = finder.findCaller(False, 1)[2] in inner
+        if counts:
+            level = len(inner) + kwargs.get("stacklevel", 1)
             try:
                 getattr(real, method)(*args, **{**kwargs, "stacklevel": level})
             except TypeError as e:

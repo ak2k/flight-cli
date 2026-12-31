@@ -678,6 +678,47 @@ def test_a_hosts_records_name_the_function_that_logged(monkeypatch: pytest.Monke
     assert len(named) == 6
 
 
+def test_a_hosts_own_wrapper_of_the_stdlib_caller_search_names_the_function_that_logged() -> None:
+    from flight_cli import _http
+
+    class _Shortening(logging.Logger):
+        @override
+        def findCaller(
+            self, stack_info: bool = False, stacklevel: int = 1
+        ) -> tuple[str, int, str, str | None]:
+            # One more, for this frame.
+            path, line, name, stack = super().findCaller(stack_info, stacklevel + 1)
+            return path.rpartition("/")[2], line, name, stack
+
+    logger, handler = _Shortening("host"), _Keeping()
+    logger.addHandler(handler)
+    _route_to(logger)
+    _http.log.warning("host_line")
+    assert [(record.pathname, record.funcName) for record in handler.records] == [
+        (
+            "test_log_configure.py",
+            "test_a_hosts_own_wrapper_of_the_stdlib_caller_search_names_the_function_that_logged",
+        )
+    ]
+
+
+def test_a_host_that_finds_no_caller_still_gets_the_line() -> None:
+    """stdlib writes a record whose caller `findCaller` refused to name."""
+    from flight_cli import _http
+
+    class _NoCaller(logging.Logger):
+        @override
+        def findCaller(self, stack_info: bool = False, stacklevel: int = 1) -> Any:
+            message = "call stack is not deep enough"
+            raise ValueError(message)
+
+    logger, handler = _NoCaller("host"), _Keeping()
+    logger.addHandler(handler)
+    _route_to(logger)
+    _http.log.warning("host_line")
+    assert handler.lines == ["event='host_line'"]
+
+
 def test_a_hosts_formatter_names_the_function_that_logged() -> None:
     """`CallsiteParameterAdder` walks the stack from inside the handler."""
     from flight_cli import _http
