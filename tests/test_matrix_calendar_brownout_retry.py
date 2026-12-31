@@ -4,6 +4,7 @@ again; any other search is asked for once."""
 from __future__ import annotations
 
 import datetime as dt
+import json
 from typing import TYPE_CHECKING, Any
 
 import anyio
@@ -18,6 +19,8 @@ from flight_cli.models import CalendarResult, SearchResult
 
 if TYPE_CHECKING:
     import pathlib
+
+    from click.testing import Result
 
 _KEY = "AIzaSy" + "k" * 33
 _START = dt.date.today() + dt.timedelta(days=30)
@@ -175,3 +178,44 @@ def test_the_command_prints_the_priced_grid_after_a_brownout_answer(
     assert len(seen) == 2
     assert "Calendar empty" not in result.stdout
     assert "500" in result.stdout
+
+
+def _ask_two_destinations(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, pair_body: dict[str, Any]
+) -> tuple[Result, list[tuple[str, ...]]]:
+    """A round trip to two airports: each pair is answered with `pair_body`, the
+    combined query with no priced day. Returns the destinations of each request."""
+    _matrix_answers(monkeypatch, tmp_path, [_EMPTY])
+    asked: list[tuple[str, ...]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        outbound = json.loads(request.content)["inputs"]["slices"][0]
+        asked.append(tuple(outbound["destinations"]))
+        return httpx.Response(200, json=pair_body if len(asked[-1]) == 1 else _EMPTY)
+
+    def transport(**_kw: object) -> httpx.MockTransport:
+        return httpx.MockTransport(answer)
+
+    monkeypatch.setattr(_http, "AsyncCurlTransport", transport)
+    argv = ["calendar", "JFK", "LAX,SFO", "--start", _START.isoformat(), "--end", _END.isoformat()]
+    argv += ["-d", "5-7", "--no-cache", "--gf-transport", "http"]
+    return CliRunner().invoke(cli.app, argv), asked
+
+
+def test_an_empty_combined_query_beside_its_priced_pairs_is_asked_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    result, asked = _ask_two_destinations(monkeypatch, tmp_path, _PRICED)
+
+    assert result.exit_code == 0, result.output
+    assert "500" in result.stdout
+    assert sorted(asked) == [("LAX",), ("LAX", "SFO"), ("SFO",)]
+
+
+def test_an_empty_pair_beside_the_combined_query_is_still_asked_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    _, asked = _ask_two_destinations(monkeypatch, tmp_path, _EMPTY)
+
+    assert sorted(asked) == [("LAX",)] * 3 + [("LAX", "SFO")] + [("SFO",)] * 3
+    assert "beside_pairs" in (MatrixClient.execute.__doc__ or "")
