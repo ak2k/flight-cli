@@ -116,6 +116,15 @@ def _write_cache(key: str) -> bool:
     return True
 
 
+def _read_page(c: httpx.Client, url: str, what: str) -> str:
+    """The body of a successful answer. An error status is named and its body
+    left unread: a page that is down or refusing has not changed its shape."""
+    r = c.get(url)
+    if not r.is_success:
+        raise ApiKeyResolutionError(_help_text(f"{what} answered HTTP {r.status_code}."))
+    return r.text
+
+
 def _bootstrap_from_spa() -> str:
     """Scrape Matrix's homepage + JS bundle for the public API key."""
     try:
@@ -124,7 +133,7 @@ def _bootstrap_from_spa() -> str:
             timeout=httpx.Timeout(15.0, connect=5.0),
             follow_redirects=True,
         ) as c:
-            home = c.get(_HOMEPAGE).text
+            home = _read_page(c, _HOMEPAGE, "Matrix's homepage")
             bundle_match = _BUNDLE_PATTERN.search(home)
             if not bundle_match:
                 raise ApiKeyResolutionError(
@@ -136,7 +145,7 @@ def _bootstrap_from_spa() -> str:
             bundle_url = bundle_match.group(1)
             if bundle_url.startswith("//"):
                 bundle_url = "https:" + bundle_url
-            js = c.get(bundle_url).text
+            js = _read_page(c, bundle_url, "Matrix's SPA bundle")
             # Targeted match: the prod Matrix key tagged `.matrix=` or `"matrix":`
             if m := _KEY_PATTERN_MATRIX_PROD.search(js):
                 # group(1) or group(2) — only one alternative matches

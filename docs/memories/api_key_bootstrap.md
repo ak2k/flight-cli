@@ -56,6 +56,7 @@ This intentionally does NOT match `matrix-nightly` or `matrix-uat`.
 | What broke | What user sees | Fix |
 |---|---|---|
 | Bundle URL pattern changed | "Couldn't locate Matrix's SPA bundle URL" | Update `_BUNDLE_PATTERN` regex (probably the `gstatic.com/alkali/...` segment shifted) |
+| Homepage or bundle answers an error status | "Matrix's homepage answered HTTP 503." or "Matrix's SPA bundle answered HTTP 503." (the status varies) | Retry later, or set `FLIGHT_API_KEY`. The patterns need no change |
 | Key tag changed (e.g., minifier rename) | "Found AIzaSy* keys but none tagged as the prod 'matrix' key" | Inspect bundle, update `_KEY_PATTERN_MATRIX_PROD` |
 | Key validation broke (Google really did rotate) | HTTP 403 on `/v1/search` | Re-fetch bundle and confirm key still matches what we extract |
 | User offline / Matrix unreachable | "Network error contacting matrix.itasoftware.com" | Set `FLIGHT_API_KEY` manually |

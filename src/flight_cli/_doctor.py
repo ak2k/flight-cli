@@ -400,11 +400,11 @@ class _Doctor:
 
     def check_matrix_spa_key(self) -> _Outcome:
         """The key Matrix's page serves today, read as `_bootstrap_from_spa`
-        reads it but status first, and cached nowhere.
+        reads it, and cached nowhere.
 
-        The bootstrap reads the body of whatever answered, so an outage
-        there surfaces as "no bundle in the page" — a shape change. Reading the
-        status first is what keeps a 503 an outage."""
+        Reading the status first is what keeps a 503 an outage: `_spa_get`
+        gives each error status its own cause, where the bootstrap raises one
+        error for all of them."""
         self._starting("matrix-spa-key", "reading the key Matrix's web page serves")
         with _spa_client() as c:
             home = _spa_get(c, _api_key._HOMEPAGE, "Matrix's homepage")  # pyright: ignore[reportPrivateUsage]
@@ -463,11 +463,10 @@ class _Doctor:
         except ApiKeyResolutionError as e:
             if e.__cause__ is not None:
                 raise
-            # Matrix refused the key, and the client read Matrix's page for a
-            # new one by its body alone, so a 503 there reads as a page with no
-            # key. matrix-spa-key read that page status first moments ago: its
-            # verdict is this one, and a page that served it a key is failing,
-            # not changed.
+            # Matrix refused the key, and the client's fetch of a new one from
+            # Matrix's page failed with no cause to tell why. matrix-spa-key
+            # read that page moments ago: its verdict is this one, and a page
+            # that served it a key is failing, not changed.
             spa = self.failed.get("matrix-spa-key")
             seen = "matrix-spa-key failed on it too" if spa else "it served matrix-spa-key one"
             raise _CheckFailedError(
