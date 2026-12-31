@@ -271,7 +271,8 @@ For one `--cabin`, the flags choose the shape:
 
 In either awards shape, each cabin entry also carries `is_basic_economy` and
 `remaining_seats` as the provider stated them; null means the provider did not
-say, not false and not 0.
+say, not false and not 0. A seats.aero seat count of 0 is also written as null,
+because 0 there means the count is unknown or stale.
 
 With awards on, the shape does not depend on the backend, and nothing in it
 names one. Cash-only is the case where the shape names the backend: a list is

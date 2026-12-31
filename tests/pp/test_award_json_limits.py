@@ -11,6 +11,8 @@ import flight_cli.pp.cli as pp_cli
 from flight_cli.models import Itinerary, ItineraryDetails
 from flight_cli.pp.match import MatchedFare
 from flight_cli.providers.base import AwardFlight, CabinAward
+from flight_cli.providers.seats_aero.models import SeatsAvailabilityTrip
+from flight_cli.providers.seats_aero.provider import _group_trips_to_awards
 
 _ROOT = Path(__file__).resolve().parents[2]
 
@@ -78,3 +80,16 @@ def test_the_docs_name_both_keys_and_what_null_means() -> None:
         "`is_basic_economy` and `remaining_seats` as the provider stated them, and null "
         "where it did not say."
     ) in readme
+
+
+def test_a_seats_aero_count_of_0_is_null_and_both_docs_say_so() -> None:
+    capture = _ROOT / "tests/fixtures/seats_aero/cached_search_with_trips.json"
+    stated = json.loads(capture.read_text())["data"][0]["AvailabilityTrips"][0]
+    trip = SeatsAvailabilityTrip.model_validate(stated | {"RemainingSeats": 0})
+    [award] = _group_trips_to_awards([trip], tax_currency="USD")
+    assert _limits(pp_cli._serialize_award(award)) == [(None, None)]
+    for doc in ("docs/memories/wire_format_quirks.md", "README.md"):
+        assert (
+            "A seats.aero seat count of 0 is also written as null, because 0 there means "
+            "the count is unknown or stale."
+        ) in " ".join((_ROOT / doc).read_text().split()), doc
