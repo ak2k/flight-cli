@@ -358,6 +358,16 @@ def get_logger(name: str) -> BoundLogger:
     return logger
 
 
+def error_text(error: Exception) -> str:
+    """`str(error)` for a field of a log line, or the type's name when that fails.
+
+    A line's fields are made before the logger is called, outside its guard."""
+    try:
+        return str(error)
+    except Exception:  # noqa: BLE001 — an exception's own `__str__` may raise anything
+        return type(error).__name__
+
+
 def _retry_logged(details: RetryDetails) -> None:
     """Log a scheduled retry naming its cause by type, and by status for an HTTP
     status error. stamina's default hook logs `repr` of the exception, and

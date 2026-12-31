@@ -524,7 +524,8 @@ def test_a_copied_module_logger_still_drops_a_line_it_cannot_write(
 
 
 def _answers(cache_dir: Path) -> object:
-    """What one request sent twice is answered, or the name of what it raised."""
+    """What one request sent twice and then forgotten is answered, or the name of
+    what it raised."""
     from flight_cli import _http
 
     async def ask() -> list[dict[str, Any]]:
@@ -533,7 +534,9 @@ def _answers(cache_dir: Path) -> object:
             transport=httpx.MockTransport(lambda _request: httpx.Response(200, json={"n": 1}))
         )
         async with t:
-            return [await t.post_json("https://example.test/g", {"q": 1}) for _ in range(2)]
+            answers = [await t.post_json("https://example.test/g", {"q": 1}) for _ in range(2)]
+            await t.forget_post("https://example.test/g", {"q": 1})
+            return answers
 
     try:
         return anyio.run(ask)
@@ -967,4 +970,34 @@ def test_a_hosts_own_stacklevel_is_counted_from_the_function_that_logged() -> No
     log_from_a_helper()
     assert [(record.msg, record.funcName) for record in handler.records] == [
         ("host_line", "test_a_hosts_own_stacklevel_is_counted_from_the_function_that_logged")
+    ]
+
+
+def test_a_request_is_answered_when_a_cache_error_has_no_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A line's text is made before the logger is called. An error that cannot
+    be turned into text is named by its type."""
+
+    class _NoTextError(Exception):
+        @override
+        def __str__(self) -> str:
+            raise RuntimeError
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise _NoTextError
+
+    def opened(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        return SimpleNamespace(get=refuse, set=refuse, delete=refuse, close=lambda: None)
+
+    got: list[object] = []
+    with structlog.testing.capture_logs() as logs:
+        for store in (refuse, opened):
+            monkeypatch.setattr("diskcache.Cache", store)
+            got.append(_answers(tmp_path))
+    assert got == [[{"n": 1}, {"n": 1}]] * 2
+    assert [(line["event"], line["error"]) for line in logs] == [
+        ("cache_open_failed", "_NoTextError"),
+        *[("cache_read_failed", "_NoTextError"), ("cache_write_failed", "_NoTextError")] * 2,
+        ("cache_forget_failed", "_NoTextError"),
     ]

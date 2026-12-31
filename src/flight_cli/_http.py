@@ -19,7 +19,7 @@ import stamina
 from aiolimiter import AsyncLimiter
 from httpx_curl_cffi import AsyncCurlTransport, CurlOpt
 
-from .log import get_logger
+from .log import error_text, get_logger
 
 if TYPE_CHECKING:
     from structlog.stdlib import BoundLogger
@@ -180,7 +180,7 @@ class HttpTransport:
                 size_limit=CACHE_SIZE_LIMIT_BYTES,
             )
         except Exception as e:  # noqa: BLE001 — opening the cache must never fail a request
-            log.warning("cache_open_failed", dir=str(self._cache_dir), error=str(e))
+            log.warning("cache_open_failed", dir=str(self._cache_dir), error=error_text(e))
         self._cache_read = cache_read
         self._cache_write = cache_write
         self._cache_ttl = cache_ttl
@@ -238,7 +238,7 @@ class HttpTransport:
         try:
             hit: Any = await anyio.to_thread.run_sync(self._cache.get, key)  # pyright: ignore[reportUnknownArgumentType]
         except Exception as e:  # noqa: BLE001 — a cache read must never fail a request
-            log.warning("cache_read_failed", key=key, error=str(e))
+            log.warning("cache_read_failed", key=key, error=error_text(e))
             return None
         return cast("dict[str, Any] | None", hit)
 
@@ -254,7 +254,7 @@ class HttpTransport:
                 lambda: self._cache.set(key, value, expire=self._cache_ttl),  # pyright: ignore[reportUnknownMemberType]
             )
         except Exception as e:  # noqa: BLE001 — a cache write must never fail a request
-            log.warning("cache_write_failed", key=key, error=str(e))
+            log.warning("cache_write_failed", key=key, error=error_text(e))
 
     async def _forget(self, key: str) -> None:
         """Delete one entry. A cache that cannot delete is logged, never raised."""
@@ -263,7 +263,7 @@ class HttpTransport:
         try:
             await anyio.to_thread.run_sync(self._cache.delete, key)  # pyright: ignore[reportUnknownArgumentType]
         except Exception as e:  # noqa: BLE001 — a cache delete must never fail a request
-            log.warning("cache_forget_failed", key=key, error=str(e))
+            log.warning("cache_forget_failed", key=key, error=error_text(e))
 
     async def forget_post(
         self, url: str, body: dict[str, Any], *, params: dict[str, Any] | None = None
