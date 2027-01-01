@@ -722,6 +722,8 @@ def _classify(e: Exception) -> tuple[Cause, str]:  # noqa: PLR0911, PLR0912 — 
             return "shape", str(e)
         case GfBrowserUnavailableError():
             return "browser", str(e)
+        case seats_auth.SeatsAuthError():
+            return "config", str(e)
         case MatrixHttpError():
             return _status_cause(e.status), e.message
         case MatrixApiError():
