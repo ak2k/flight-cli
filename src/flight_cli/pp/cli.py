@@ -15,12 +15,13 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import groupby, islice
+from operator import gt
 from pathlib import Path  # noqa: TC003 - typer evaluates annotations at runtime
 from typing import TYPE_CHECKING, Annotated, Any, Final
 
 import anyio
 import typer
-from rich.console import Console
+from rich.console import Console, Group
 from rich.table import Table
 
 from .. import _envelope
@@ -44,6 +45,9 @@ from .match import MatchedFare, join
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+
+    from rich.console import RenderableType
+    from rich.table import Column
 
     from ..models import SearchResult
     from ..providers.base import AwardFlight, LegQuery, ProviderFailure
@@ -682,7 +686,7 @@ def _deliver_awards(
             return
         for leg, awards in zip(plan, per_leg, strict=True):
             console.print(f"\n[bold]Leg: {_safe_text(leg.label)}[/]")
-            _render_pp_only(awards)
+            _render_pp_only(awards, num_passengers=num_passengers)
         return
 
     matches_per_leg: list[list[MatchedFare]] = [
@@ -711,7 +715,13 @@ def _deliver_awards(
 
 
 def award_space(
-    queries: list[LegQuery], *, cabin: str, num_passengers: int, no_cache: bool = False
+    queries: list[LegQuery],
+    *,
+    cabin: str,
+    num_passengers: int,
+    no_cache: bool = False,
+    airlines: str | None = None,
+    seats_sources: tuple[str, ...] | None = None,
 ) -> list[list[AwardFlight]]:
     """Every query's awards across the configured providers that can seat the
     party in `cabin`, one list each, within `AWARD_DEADLINE_SECS`; what the
@@ -720,11 +730,17 @@ def award_space(
     from ..providers import registry  # noqa: PLC0415 - looked up at call time
 
     name = _normalize_cabin(cabin)
+    explicit_airlines = _parse_csv(airlines, ()) if airlines else None
 
     async def _go() -> tuple[list[list[AwardFlight]], list[ProviderFailure]]:
         with award_run(AWARD_DEADLINE_SECS) as run:
             per_query, providers = await registry.gather_awards(
-                queries, cabins=(name,), num_passengers=num_passengers, refresh=no_cache
+                queries,
+                cabins=(name,),
+                num_passengers=num_passengers,
+                pp_airlines=explicit_airlines,
+                seats_sources=seats_sources,
+                refresh=no_cache,
             )
             try:
                 return per_query, run.failures
@@ -892,6 +908,18 @@ def _fmt_tax(tax: float, currency: str) -> str:
     return f"${tax:.0f}" if currency in ("", "USD") else f"{tax:.0f} {currency}"
 
 
+def _seat_note(seats: int | None, pax: int) -> str:
+    """What either award table says of an award with fewer seats than the
+    party; "" otherwise.
+
+    Such an award cannot be booked for the party. `None` means "not reported"
+    (PointsPath never does), so only an affirmative shortfall is flagged.
+    """
+    if seats is None or pax <= 0 or seats >= pax:
+        return ""
+    return f"({seats:d} seat{'' if seats == 1 else 's'})"
+
+
 def _fmt_award_cell(
     award_flights: list[AwardFlight],
     want_cabin: str,
@@ -917,15 +945,8 @@ def _fmt_award_cell(
         return "—"
     miles, tax, program, _banks, tax_ccy, seats = best
     tax_str = _safe_text(_fmt_tax(tax, tax_ccy))
-    # An award with fewer seats than the party cannot be booked for it. The
-    # provider reports this; we were discarding it, so a 1-seat fare rendered
-    # as available for a party of four. `None` means "not reported" (PointsPath
-    # never does), so only an affirmative shortfall is flagged.
-    short = (
-        f" [yellow]({seats} seat{'s' if seats != 1 else ''})[/]"
-        if (seats is not None and pax > 0 and seats < pax)
-        else ""
-    )
+    note = _seat_note(seats, pax)
+    short = f" [yellow]{note}[/]" if note else ""
     head = f"{_fmt_miles(miles)} {_safe_text(program)} + {tax_str}{label}{short}"
     if cash_usd is None:
         return head
@@ -1096,13 +1117,52 @@ def _render_matches(
 # ──────────────────────────── render: pp-only ──────────────────────────────
 
 
-def _render_pp_only(awards: list[AwardFlight]) -> None:
+def _fold_to_console(table: Table, *, keep: tuple[int, ...]) -> None:
+    """Rich fits a table wider than the console by narrowing its widest columns,
+    and cuts with `…` a word that no longer fits. Here too the widest columns
+    narrow first, but such a word folds, so no character is lost. The padding
+    goes before any word folds, and the words of a header fold before those of
+    a cell. Those of the `keep` columns fold last: an amount folded onto two
+    lines reads as a smaller one. A line of a `no_wrap` column counts as a word."""
+
+    def longest(column: Column, *shown: RenderableType) -> int:
+        size = console.measure(Group(*shown))
+        return (size.maximum if column.no_wrap else size.minimum) or 1
+
+    columns = table.columns
+    widths = [console.measure(Group(column.header, *column.cells)).maximum for column in columns]
+    words = [longest(column, column.header, *column.cells) for column in columns]
+    in_cells = [longest(column, *column.cells) for column in columns]
+    kept = [word if i in keep else 1 for i, word in enumerate(in_cells)]
+    room = console.width - 3 * len(columns) - 1  # a border and two padding cells a column
+    if sum(words) > room:
+        table.padding = (0, 0)
+        room += 2 * len(columns)
+    for floors in (words, in_cells, kept, [1] * len(columns)):
+        while sum(widths) > room and any(map(gt, widths, floors)):
+            _, widest = max((width, i) for i, width in enumerate(widths) if width > floors[i])
+            widths[widest] -= 1
+    for column, width in zip(columns, widths, strict=True):
+        column.width = width
+        column.no_wrap = False
+        column.overflow = "fold"
+
+
+def _render_pp_only(
+    awards: list[AwardFlight], *, num_passengers: int = 1, stacked: bool = False
+) -> None:
     """One leg's provider-merged awards as a flat table. Multi-provider
     today is degenerate (PP only); the table just shows `provider | program`
-    so when seats.aero lands the surface doesn't need to change."""
+    so when seats.aero lands the surface doesn't need to change.
+
+    A table wider than the console is built again `stacked`, each seat note on
+    the line below its miles: Rich wraps a cell at its spaces, which would split
+    "(2 seats)"."""
     # (source, program, flight, route, num_connections, departs, cabin, miles, tax,
-    #  tax currency, funded)
-    rows: list[tuple[str, str, str, str, int, str, str, int, float, str, str]] = []
+    #  tax currency, funded, basic economy, seats left)
+    rows: list[
+        tuple[str, str, str, str, int, str, str, int, float, str, str, bool | None, int | None]
+    ] = []
     for af in awards:
         for c in af.cabins:
             if c.miles <= 0:
@@ -1120,25 +1180,24 @@ def _render_pp_only(awards: list[AwardFlight]) -> None:
                     c.tax_usd,
                     c.tax_currency,
                     ", ".join(af.funding_banks),
+                    c.is_basic_economy,
+                    c.remaining_seats,
                 ),
             )
     rows.sort(key=lambda r: (r[5], r[7]))  # by departure, then miles
     t = Table(title="Award availability", show_header=True, header_style="bold cyan")
-    # `fold` (not the default ellipsis) on the wordy columns so program/route
-    # stay legible instead of truncating to 'Ameri…' / 'MCO→M…'. `source` is a
-    # fixed short token ("PointsPath"/"seats.aero") — leave it unfolded so it
-    # doesn't wrap awkwardly under width pressure.
     t.add_column("source")
-    t.add_column("program", overflow="fold")
+    t.add_column("program")
     t.add_column("flight")
-    t.add_column("route", overflow="fold")
+    t.add_column("route")
     t.add_column("stops")
     t.add_column("departs")
     t.add_column("cabin")
-    t.add_column("miles", justify="right")
+    t.add_column("miles", justify="right", no_wrap=True)
     t.add_column("tax", justify="right")
-    t.add_column("funded by", overflow="fold")
+    t.add_column("funded by")
     for r in rows:
+        note = _seat_note(r[12], num_passengers)
         t.add_row(
             _safe_text(r[0]),
             _safe_text(r[1]),
@@ -1146,11 +1205,17 @@ def _render_pp_only(awards: list[AwardFlight]) -> None:
             _safe_text(r[3]),
             _safe_text(_fmt_stops(r[4])),
             _safe_text(_fmt_iso_compact(r[5])),
-            _safe_text(r[6]),
-            _safe_text(_fmt_miles(r[7])),
+            _safe_text(r[6]) + (" [dim](basic)[/]" if r[11] else ""),
+            _safe_text(_fmt_miles(r[7]))
+            + (("\n" if stacked else " ") + "[yellow]" + _safe_text(note) + "[/]" if note else ""),
             _safe_text(_fmt_tax(r[8], r[9])),
             _safe_text(r[10]),
         )
+    if stacked:
+        _fold_to_console(t, keep=(5, 6, 7, 8))  # departs, cabin, miles, tax
+    elif console.measure(t, options=console.options.update_width(10_000)).maximum > console.width:
+        _render_pp_only(awards, num_passengers=num_passengers, stacked=True)
+        return
     console.print(t)
 
 
