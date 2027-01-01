@@ -152,6 +152,15 @@ def seats_whoami() -> None:
             except SeatsAeroError as e:
                 err.print(f"[red]Probe failed: HTTP {e.status:d}[/]")
                 raise typer.Exit(1) from e
+            except httpx.LocalProtocolError as e:
+                # Type only: httpx refuses to write the request, and its text
+                # quotes the header value it refused, which is the API key.
+                err.print(
+                    "[red]Probe failed: the HTTP client cannot send the request "
+                    f"({_safe_text(type(e).__name__)})[/]",
+                    soft_wrap=True,
+                )
+                raise typer.Exit(1) from e
             except httpx.HTTPError as e:
                 # An answer that breaks HTTP framing is quoted in the error, as a
                 # bytearray that can hold the body.
