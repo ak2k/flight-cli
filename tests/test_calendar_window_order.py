@@ -79,3 +79,11 @@ def test_detail_compares_the_end_with_a_typed_start_not_with_dep(
     err = " ".join(result.stderr.split())
     assert (result.exit_code, result.stdout, sent) == (2, "", [])
     assert f"--end '{end.isoformat()}' is before --start '{start.isoformat()}'" in err
+
+
+def test_a_default_end_past_the_last_date_is_refused_without_a_traceback() -> None:
+    for start in (["calendar", "JFK", "LAX", "--start"], ["detail", "JFK", "LAX", "--dep"]):
+        result = CliRunner().invoke(cli.app, [*start, "9999-12-15", "--no-cache"])
+        err = " ".join(result.stderr.split())
+        assert (result.exit_code, result.stdout) == (2, ""), (start, result.exception)
+        assert "the default --end, 30 days after '9999-12-15', is past 9999-12-31" in err
