@@ -8,12 +8,14 @@ helpers and the underlying _config functions independently.
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
 import pytest
 import typer
+from typer.testing import CliRunner
 
-from flight_cli import _config
+from flight_cli import _config, cli
 from flight_cli.cli import (
     _resolve_impersonate,
     _resolve_no_cache,
@@ -82,6 +84,55 @@ def test_impersonate_env_wins_over_config(_config_dir: Path, monkeypatch: Monkey
 def test_impersonate_config(_config_dir: Path) -> None:
     (_config_dir / "config.toml").write_text('[http]\nimpersonate = "firefox"\n')
     assert _resolve_impersonate(None) == "firefox"
+
+
+def test_an_unknown_impersonate_is_refused_before_a_request_naming_where_it_was_set(
+    _config_dir: Path, monkeypatch: MonkeyPatch
+) -> None:
+    sent: list[str] = []
+
+    def _stub(_search: object, _rps: float, impersonate: str, _no_cache: bool) -> None:
+        sent.append(impersonate)
+        raise typer.Exit(1)
+
+    monkeypatch.setattr(cli, "_run", _stub)
+    dep = (date.today() + timedelta(days=60)).isoformat()
+    search = ["search", "JFK", "LHR", "--dep", dep, "--backend", "matrix", "--cash-only"]
+
+    def _invoke(*args: str) -> tuple[int, str, str, list[str]]:
+        sent.clear()
+        # At 80 columns a refusal line Rich wraps would show as two.
+        result = CliRunner().invoke(cli.app, [*search, *args], env={"COLUMNS": "80"})
+        return result.exit_code, result.stdout, result.stderr, list(sent)
+
+    def _refused(said: str) -> tuple[int, str, str, list[str]]:
+        line = f"Bad impersonate configuration: {said} is not a browser curl_cffi can impersonate\n"
+        return 2, "", line, []
+
+    flag = _refused("--impersonate='chrome999'")
+    assert _invoke("--impersonate", "chrome999") == flag
+    assert _invoke("--impersonate", "chrome999", "--dry-run") == flag
+
+    # Bytes that are no UTF-8 reach Python as surrogates, which curl cannot encode.
+    assert _invoke("--impersonate", "chrome\udcff") == _refused("--impersonate='chrome\\udcff'")
+
+    # An alias curl_cffi expands, and the empty name, which impersonates no browser.
+    assert _invoke("--impersonate", "chrome")[3] == ["chrome"]
+    assert _invoke("--impersonate", "")[3] == [""]
+
+    (_config_dir / "config.toml").write_text('[http]\nimpersonate = "chrome998"\n')
+    assert _invoke() == _refused("[http].impersonate='chrome998'")
+
+    monkeypatch.setenv(_config.IMPERSONATE_ENV, "chrome997")
+    assert _invoke() == _refused("FLIGHT_IMPERSONATE='chrome997'")
+
+    # A dry run reads neither the variable nor config.toml.
+    code, out, errout, calls = _invoke("--dry-run")
+    assert (code, errout, calls) == (0, "", [])
+    assert "Wire body:" in out
+
+    # `flight doctor` calls the resolver directly, to report what is set.
+    assert _config.http_impersonate() == "chrome997"
 
 
 # ─────────────────────────── no-cache resolution ────────────────────────
