@@ -46,6 +46,9 @@ from .match import MatchedFare, join
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from rich.console import RenderableType
+    from rich.table import Column
+
     from ..models import SearchResult
     from ..providers.base import AwardFlight, LegQuery, ProviderFailure
 
@@ -1106,29 +1109,43 @@ def _fold_to_console(table: Table, *, keep: tuple[int, ...]) -> None:
     """Rich fits a table wider than the console by narrowing its widest columns,
     and cuts with `…` a word that no longer fits. Here too the widest columns
     narrow first, but such a word folds, so no character is lost. The padding
-    goes before any word folds. Those of the `keep` columns fold last: an amount
-    folded onto two lines reads as a smaller one."""
-    sizes = [console.measure(Group(column.header, *column.cells)) for column in table.columns]
-    widths = [size.maximum for size in sizes]
-    words = [size.minimum for size in sizes]
-    room = console.width - 3 * len(widths) - 1  # a border and two padding cells a column
+    goes before any word folds, and the words of a header fold before those of
+    a cell. Those of the `keep` columns fold last: an amount folded onto two
+    lines reads as a smaller one. A line of a `no_wrap` column counts as a word."""
+
+    def longest(column: Column, *shown: RenderableType) -> int:
+        size = console.measure(Group(*shown))
+        return (size.maximum if column.no_wrap else size.minimum) or 1
+
+    columns = table.columns
+    widths = [console.measure(Group(column.header, *column.cells)).maximum for column in columns]
+    words = [longest(column, column.header, *column.cells) for column in columns]
+    in_cells = [longest(column, *column.cells) for column in columns]
+    kept = [word if i in keep else 1 for i, word in enumerate(in_cells)]
+    room = console.width - 3 * len(columns) - 1  # a border and two padding cells a column
     if sum(words) > room:
         table.padding = (0, 0)
-        room += 2 * len(widths)
-    kept = [word if i in keep else 1 for i, word in enumerate(words)]
-    for floors in (words, kept, [1] * len(widths)):
+        room += 2 * len(columns)
+    for floors in (words, in_cells, kept, [1] * len(columns)):
         while sum(widths) > room and any(map(gt, widths, floors)):
             _, widest = max((width, i) for i, width in enumerate(widths) if width > floors[i])
             widths[widest] -= 1
-    for column, width in zip(table.columns, widths, strict=True):
+    for column, width in zip(columns, widths, strict=True):
         column.width = width
+        column.no_wrap = False
         column.overflow = "fold"
 
 
-def _render_pp_only(awards: list[AwardFlight], *, num_passengers: int = 1) -> None:
+def _render_pp_only(
+    awards: list[AwardFlight], *, num_passengers: int = 1, stacked: bool = False
+) -> None:
     """One leg's provider-merged awards as a flat table. Multi-provider
     today is degenerate (PP only); the table just shows `provider | program`
-    so when seats.aero lands the surface doesn't need to change."""
+    so when seats.aero lands the surface doesn't need to change.
+
+    A table wider than the console is built again `stacked`, each seat note on
+    the line below its miles: Rich wraps a cell at its spaces, which would split
+    "(2 seats)"."""
     # (source, program, flight, route, num_connections, departs, cabin, miles, tax,
     #  tax currency, funded, basic economy, seats left)
     rows: list[
@@ -1164,7 +1181,7 @@ def _render_pp_only(awards: list[AwardFlight], *, num_passengers: int = 1) -> No
     t.add_column("stops")
     t.add_column("departs")
     t.add_column("cabin")
-    t.add_column("miles", justify="right")
+    t.add_column("miles", justify="right", no_wrap=True)
     t.add_column("tax", justify="right")
     t.add_column("funded by")
     for r in rows:
@@ -1177,11 +1194,16 @@ def _render_pp_only(awards: list[AwardFlight], *, num_passengers: int = 1) -> No
             _safe_text(_fmt_stops(r[4])),
             _safe_text(_fmt_iso_compact(r[5])),
             _safe_text(r[6]) + (" [dim](basic)[/]" if r[11] else ""),
-            _safe_text(_fmt_miles(r[7])) + (" [yellow]" + _safe_text(note) + "[/]" if note else ""),
+            _safe_text(_fmt_miles(r[7]))
+            + (("\n" if stacked else " ") + "[yellow]" + _safe_text(note) + "[/]" if note else ""),
             _safe_text(_fmt_tax(r[8], r[9])),
             _safe_text(r[10]),
         )
-    _fold_to_console(t, keep=(5, 6, 7, 8))  # departs, cabin, miles, tax
+    if stacked:
+        _fold_to_console(t, keep=(5, 6, 7, 8))  # departs, cabin, miles, tax
+    elif console.measure(t, options=console.options.update_width(10_000)).maximum > console.width:
+        _render_pp_only(awards, num_passengers=num_passengers, stacked=True)
+        return
     console.print(t)
 
 

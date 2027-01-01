@@ -213,8 +213,8 @@ def test_the_awards_only_table_cuts_no_word_on_a_console_that_holds_each_columns
         program="Virgin Atlantic Flying Club",
         funding_banks=["Amex", "Capital One", "Chase"],
     )
-    # The narrowest console that holds each column's longest word and the borders.
-    for awards, narrowest in ((_awards(), 78), ([*_awards(), wordy], 86)):
+    # The narrowest console that holds the awards' longest words and the borders.
+    for awards, narrowest in ((_awards(), 73), ([*_awards(), wordy], 86)):
         buf = _capture(monkeypatch)
         pp_cli._render_pp_only(awards, num_passengers=4)
         whole = _rows(buf.getvalue())
@@ -266,3 +266,17 @@ def test_the_awards_only_table_does_not_fail_on_a_console_too_narrow_for_it(
         buf = _capture(monkeypatch, width)
         pp_cli._render_pp_only(_awards(), num_passengers=4)
         assert all(len(line) <= width for line in buf.getvalue().splitlines()), width
+
+
+def test_the_awards_only_table_keeps_each_seat_mark_on_one_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    awards = [*_awards(), _award("UA6", seats=2, cabin_name="Business", miles=125_000)]
+    for width in range(50, 110, 5):
+        buf = _capture(monkeypatch, width)
+        pp_cli._render_pp_only(awards, num_passengers=4)
+        assert re.findall(r"\(\d seats?\)", buf.getvalue()) == [
+            "(1 seat)",
+            "(2 seats)",
+            "(2 seats)",
+        ], width
