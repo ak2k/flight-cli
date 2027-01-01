@@ -673,7 +673,7 @@ def _deliver_awards(
             return
         for leg, awards in zip(plan, per_leg, strict=True):
             console.print(f"\n[bold]Leg: {_safe_text(leg.label)}[/]")
-            _render_pp_only(awards)
+            _render_pp_only(awards, num_passengers=num_passengers)
         return
 
     matches_per_leg: list[list[MatchedFare]] = [
@@ -883,6 +883,18 @@ def _fmt_tax(tax: float, currency: str) -> str:
     return f"${tax:.0f}" if currency in ("", "USD") else f"{tax:.0f} {currency}"
 
 
+def _seat_note(seats: int | None, pax: int) -> str:
+    """What either award table says of an award with fewer seats than the
+    party; "" otherwise.
+
+    Such an award cannot be booked for the party. `None` means "not reported"
+    (PointsPath never does), so only an affirmative shortfall is flagged.
+    """
+    if seats is None or pax <= 0 or seats >= pax:
+        return ""
+    return f"({seats:d} seat{'' if seats == 1 else 's'})"
+
+
 def _fmt_award_cell(
     award_flights: list[AwardFlight],
     want_cabin: str,
@@ -908,15 +920,8 @@ def _fmt_award_cell(
         return "—"
     miles, tax, program, _banks, tax_ccy, seats = best
     tax_str = _safe_text(_fmt_tax(tax, tax_ccy))
-    # An award with fewer seats than the party cannot be booked for it. The
-    # provider reports this; we were discarding it, so a 1-seat fare rendered
-    # as available for a party of four. `None` means "not reported" (PointsPath
-    # never does), so only an affirmative shortfall is flagged.
-    short = (
-        f" [yellow]({seats} seat{'s' if seats != 1 else ''})[/]"
-        if (seats is not None and pax > 0 and seats < pax)
-        else ""
-    )
+    note = _seat_note(seats, pax)
+    short = f" [yellow]{note}[/]" if note else ""
     head = f"{_fmt_miles(miles)} {_safe_text(program)} + {tax_str}{label}{short}"
     if cash_usd is None:
         return head
@@ -1087,13 +1092,15 @@ def _render_matches(
 # ──────────────────────────── render: pp-only ──────────────────────────────
 
 
-def _render_pp_only(awards: list[AwardFlight]) -> None:
+def _render_pp_only(awards: list[AwardFlight], *, num_passengers: int = 1) -> None:
     """One leg's provider-merged awards as a flat table. Multi-provider
     today is degenerate (PP only); the table just shows `provider | program`
     so when seats.aero lands the surface doesn't need to change."""
     # (source, program, flight, route, num_connections, departs, cabin, miles, tax,
-    #  tax currency, funded)
-    rows: list[tuple[str, str, str, str, int, str, str, int, float, str, str]] = []
+    #  tax currency, funded, basic economy, seats left)
+    rows: list[
+        tuple[str, str, str, str, int, str, str, int, float, str, str, bool | None, int | None]
+    ] = []
     for af in awards:
         for c in af.cabins:
             if c.miles <= 0:
@@ -1111,6 +1118,8 @@ def _render_pp_only(awards: list[AwardFlight]) -> None:
                     c.tax_usd,
                     c.tax_currency,
                     ", ".join(af.funding_banks),
+                    c.is_basic_economy,
+                    c.remaining_seats,
                 ),
             )
     rows.sort(key=lambda r: (r[5], r[7]))  # by departure, then miles
@@ -1130,6 +1139,7 @@ def _render_pp_only(awards: list[AwardFlight]) -> None:
     t.add_column("tax", justify="right")
     t.add_column("funded by", overflow="fold")
     for r in rows:
+        note = _seat_note(r[12], num_passengers)
         t.add_row(
             _safe_text(r[0]),
             _safe_text(r[1]),
@@ -1137,8 +1147,8 @@ def _render_pp_only(awards: list[AwardFlight]) -> None:
             _safe_text(r[3]),
             _safe_text(_fmt_stops(r[4])),
             _safe_text(_fmt_iso_compact(r[5])),
-            _safe_text(r[6]),
-            _safe_text(_fmt_miles(r[7])),
+            _safe_text(r[6]) + (" [dim](basic)[/]" if r[11] else ""),
+            _safe_text(_fmt_miles(r[7])) + (" [yellow]" + _safe_text(note) + "[/]" if note else ""),
             _safe_text(_fmt_tax(r[8], r[9])),
             _safe_text(r[10]),
         )
