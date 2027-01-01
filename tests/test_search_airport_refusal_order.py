@@ -80,3 +80,59 @@ def test_search_beside_slice_leaves_the_positional_codes_to_the_slices(
     assert result.exit_code == 0, result.output
     assert reached == ["backend"]
     assert "Not a 3-letter IATA code" not in result.stderr
+
+
+_SAME = "origin and destination are the same airport: 'JFK'"
+
+
+def _recorded(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, ...]]:
+    """Every way out to a backend, replaced by a recorder that ends the command."""
+    requests: list[tuple[object, ...]] = []
+
+    def _record(*a: object, **_k: object) -> None:
+        requests.append(a)
+        raise typer.Exit(0)
+
+    for name in (*_BACKENDS, "MatrixClient"):
+        monkeypatch.setattr(cli, name, _record)
+    return requests
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("search", "JFK", "JFK", "--dep", _DAY),
+        ("search", "JFK", "JFK", "--dep", _DAY, "--dry-run"),
+        ("search", "--slice", f"LHR-CDG:{_DAY}", "--slice", f"JFK-JFK:{_DAY}"),
+        ("calendar", "JFK", "JFK", "--start", _DAY, "-d", "5"),
+        ("detail", "JFK", "JFK", "--dep", _DAY),
+    ],
+    ids=["search", "dry-run", "slice", "calendar", "detail"],
+)
+def test_a_trip_from_an_airport_to_itself_is_refused_before_any_request(
+    monkeypatch: pytest.MonkeyPatch, argv: tuple[str, ...]
+) -> None:
+    requests = _recorded(monkeypatch)
+
+    result = CliRunner().invoke(cli.app, [*argv])
+
+    assert (result.exit_code, result.stdout, result.stderr.strip().splitlines(), requests) == (
+        2,
+        "",
+        [_SAME],
+        [],
+    )
+
+
+@pytest.mark.parametrize(
+    ("origin", "destination"), [("NYC", "JFK"), ("NYC", "NYC"), ("JFK,EWR", "JFK")]
+)
+def test_a_city_code_beside_its_own_airport_is_still_searched(
+    monkeypatch: pytest.MonkeyPatch, origin: str, destination: str
+) -> None:
+    requests = _recorded(monkeypatch)
+
+    result = CliRunner().invoke(cli.app, ["search", origin, destination, "--dep", _DAY])
+
+    assert result.exit_code == 0, result.output
+    assert len(requests) == 1
