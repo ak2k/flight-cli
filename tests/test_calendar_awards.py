@@ -14,7 +14,7 @@ import pytest
 from typer.testing import CliRunner
 
 from conftest import LITERAL_DATES_NOW
-from flight_cli import _envelope, cli
+from flight_cli import _config, _envelope, cli
 from flight_cli.providers import registry
 from flight_cli.providers.base import AwardFlight, CabinAward, LegQuery, record_failure
 from test_calendar_formats import _BODY, _ROUTE, _envelope_of, _run, _serve
@@ -341,3 +341,42 @@ def test_a_config_toml_broken_while_the_calendar_runs_does_not_stop_the_award_qu
     assert result.exit_code == 0, repr(result.exception)
     assert config.read_text() == "[providers.sa\n"
     assert asked == [(("aeroplan",), True)]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_an_award_calendar_reads_its_cache_setting_with_the_provider_options(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, enabled: bool
+) -> None:
+    """One read of config.toml settles both, so a file that stops loading after it
+    changes neither what Matrix nor what the providers are asked."""
+    config = tmp_path / "config.toml"
+    config.write_text(f"[cache]\nenabled = {str(enabled).lower()}\n")
+    monkeypatch.setenv("FLIGHT_CLI_CONFIG_DIR", str(tmp_path))
+    read = _config.load
+
+    def _load() -> dict[str, Any]:
+        found = read()
+        config.write_text("[providers.sa\n")
+        return found
+
+    monkeypatch.setattr(_config, "load", _load)
+    _serve(monkeypatch, _BODY)
+    answer = cli.MatrixClient.execute
+    cached: list[Any] = []
+
+    async def _execute(*args: Any, **kw: Any) -> Any:
+        cached.append(kw["cache"])
+        return await answer(*args, **kw)
+
+    async def _gather(legs: list[LegQuery], **kw: Any) -> tuple[list[list[AwardFlight]], list[Any]]:
+        cached.append(not kw["refresh"])
+        return ([[] for _ in legs], [])
+
+    monkeypatch.setattr(cli.MatrixClient, "execute", _execute)
+    monkeypatch.setattr(registry, "gather_awards", _gather)
+    monkeypatch.setattr(registry, "has_any_configured", lambda: True)
+    # Not `_run`: its --no-cache leaves the cache setting of config.toml unread.
+    http = ("--gf-transport", "http", "--rps", "10", "--impersonate", "chrome")
+    result = CliRunner().invoke(cli.app, (*_ROUTE, *http, "--awards", "1", *_ENVELOPE))
+    assert result.exit_code == 0, repr(result.exception)
+    assert cached == [enabled, enabled]
