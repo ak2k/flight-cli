@@ -154,6 +154,7 @@ def test_a_failed_csv_search_writes_no_header(monkeypatch: pytest.MonkeyPatch) -
         ["--fare-rules"],
         ["--verify"],
         ["--enrich"],
+        ["--providers", "pp"],
     ],
 )
 def test_csv_refuses_what_it_cannot_carry(flags: list[str]) -> None:
@@ -183,6 +184,13 @@ def test_csv_is_documented_where_the_formats_are_listed() -> None:
         assert "`--format csv` (`search`)" in text, rel
         assert all(column in text for column in _HEADER), rel
         assert "are usage errors (exit 2)" in text, rel
+
+
+def test_providers_beside_a_cash_only_search_is_documented_as_a_usage_error() -> None:
+    readme = " ".join((_ROOT / "README.md").read_text().split())
+    assert "`--verify`, `--enrich` and `--providers` are usage errors (exit 2)" in readme
+    assert "--cash-only skips it, so # --providers cannot be combined with it;" in readme
+    assert "(--providers cannot be combined with --cash-only)" in readme
 
 
 def test_csv_asks_no_award_provider(monkeypatch: pytest.MonkeyPatch) -> None:
