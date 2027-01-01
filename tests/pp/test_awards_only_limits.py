@@ -234,7 +234,8 @@ def test_a_seat_mark_cuts_no_tax_of_another_award_on_a_narrow_console(
     for width in range(50, 110, 5):
         buf = _capture(monkeypatch, width)
         pp_cli._render_pp_only(awards, num_passengers=4)
-        assert "$738" in buf.getvalue(), width
+        for whole in ("$738", "Aug15", "13:53"):
+            assert whole in buf.getvalue(), width
 
 
 def _columns(text: str) -> list[str]:
@@ -280,3 +281,14 @@ def test_the_awards_only_table_keeps_each_seat_mark_on_one_line(
             "(2 seats)",
             "(2 seats)",
         ], width
+
+
+def test_the_awards_only_table_folds_no_header_word_that_fits_beside_a_seat_mark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    award = replace(_award("VS4", seats=2), program="Virgin Atlantic", funding_banks=[])
+    award.cabins[0].tax_usd, award.cabins[0].tax_currency = 250.0, "GBP"
+    buf = _capture(monkeypatch, 81)  # the longest words, headers included, and the borders
+    pp_cli._render_pp_only([award], num_passengers=4)
+    for whole in ("(2 seats)", "flight", "departs", "funded"):
+        assert whole in buf.getvalue(), whole
