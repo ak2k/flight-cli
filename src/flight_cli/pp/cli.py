@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Final
 
 import anyio
 import typer
-from rich.console import Console
+from rich.console import Console, Group
 from rich.table import Table
 
 from .. import _envelope
@@ -1152,6 +1152,18 @@ def _render_pp_only(awards: list[AwardFlight], *, num_passengers: int = 1) -> No
             _safe_text(_fmt_tax(r[8], r[9])),
             _safe_text(r[10]),
         )
+    # Rich narrows the widest columns first and cuts their words with `…`, a mark
+    # or a miles figure included, but leaves a fixed width alone. So these two get
+    # the width of their longest word; a `min_width` would push the table past the
+    # console. Where not every column's longest word fits, the padding goes, so no
+    # other column is cut for these. `measure` caps its answer at the console's
+    # width, hence the unbounded one.
+    size = console.measure(t, options=console.options.update_width(10_000))
+    if size.maximum > console.width:
+        for column in t.columns[6:8]:  # cabin, miles
+            column.width = console.measure(Group(column.header, *column.cells)).minimum
+        if size.minimum > console.width:
+            t.padding = (0, 0)
     console.print(t)
 
 

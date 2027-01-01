@@ -20,10 +20,17 @@ if TYPE_CHECKING:
 _README = Path(__file__).resolve().parents[2] / "README.md"
 
 
-def _award(flight: str, *, basic: bool = False, seats: int | None = None) -> AwardFlight:
+def _award(
+    flight: str,
+    *,
+    basic: bool = False,
+    seats: int | None = None,
+    cabin_name: str = "Economy",
+    miles: int = 25_000,
+) -> AwardFlight:
     cabin = CabinAward(
-        cabin="Economy",
-        miles=25_000,
+        cabin=cabin_name,
+        miles=miles,
         tax_usd=6.0,
         tax_currency="USD",
         is_basic_economy=basic,
@@ -53,10 +60,25 @@ def _awards() -> list[AwardFlight]:
     ]
 
 
-def _capture(monkeypatch: pytest.MonkeyPatch) -> io.StringIO:
+def _capture(monkeypatch: pytest.MonkeyPatch, width: int = 200) -> io.StringIO:
     buf = io.StringIO()
-    monkeypatch.setattr(pp_cli, "console", Console(file=buf, width=200))
+    monkeypatch.setattr(pp_cli, "console", Console(file=buf, width=width))
     return buf
+
+
+def _rows(text: str) -> dict[str, list[str]]:
+    """Each award's cells by flight number, the lines a cell wraps onto joined."""
+    rows: dict[str, list[str]] = {}
+    flight = ""
+    for line in text.splitlines():
+        if not line.startswith("│"):
+            continue
+        assert line.endswith("│"), f"the table runs off the console: {line}"
+        cells = [cell.strip() for cell in line.split("│")[1:-1]]
+        flight = cells[2] or flight
+        above = rows.get(flight, [""] * len(cells))
+        rows[flight] = [f"{a} {b}".strip() for a, b in zip(above, cells, strict=True)]
+    return rows
 
 
 def _marks(text: str) -> dict[str, tuple[list[str], list[str]]]:
@@ -124,3 +146,49 @@ def test_readme_says_what_the_award_marks_mean() -> None:
         "In both tables `(basic)` marks a basic-economy award, and a count such as "
         "`(1 seat)` or `(2 seats)` marks an award with fewer seats left than the party."
     ) in readme
+
+
+def test_the_awards_only_table_keeps_its_marks_whole_on_a_narrow_console(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    awards = [*_awards(), _award("UA6", seats=2, cabin_name="Business", miles=125_000)]
+    for width in (80, 60, 95, 120):
+        buf = _capture(monkeypatch, width)
+        pp_cli._render_pp_only(awards, num_passengers=4)
+        assert {flight: row[6:8] for flight, row in _rows(buf.getvalue()).items()} == {
+            "UA1": ["Economy (basic)", "25.0k (1 seat)"],
+            "UA2": ["Economy", "25.0k (2 seats)"],
+            "UA3": ["Economy", "25.0k"],
+            "UA4": ["Economy", "25.0k"],
+            "UA5": ["Economy (basic)", "25.0k"],
+            "UA6": ["Business", "125.0k (2 seats)"],
+        }, width
+
+
+def test_the_awards_only_table_cuts_no_other_column_to_keep_its_marks_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    award = _award("UA1234", basic=True, seats=2, cabin_name="Business", miles=125_000)
+    buf = _capture(monkeypatch, 80)
+    pp_cli._render_pp_only([award], num_passengers=4)
+    assert [row[1:] for row in _rows(buf.getvalue()).values()] == [
+        [
+            "Aeroplan",
+            "UA1234",
+            "JFK→LHR",
+            "nonstop",
+            "Aug15 13:53",
+            "Business (basic)",
+            "125.0k (2 seats)",
+            "$6",
+            "Amex",
+        ]
+    ]
+
+
+def test_the_awards_only_table_keeps_its_padding_where_every_word_fits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    buf = _capture(monkeypatch, 110)
+    pp_cli._render_pp_only([_award("UA1234", basic=True, seats=2)], num_passengers=4)
+    assert "│ UA1234 │" in buf.getvalue()
