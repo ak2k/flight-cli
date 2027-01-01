@@ -1101,13 +1101,12 @@ def _render_matches(
 # ──────────────────────────── render: pp-only ──────────────────────────────
 
 
-def _narrow_between_words(table: Table, *, keep: tuple[int, ...]) -> None:
+def _fold_to_console(table: Table, *, keep: tuple[int, ...]) -> None:
     """Rich fits a table wider than the console by narrowing its widest columns,
     and cuts with `…` a word that no longer fits. Here too the widest columns
-    narrow first, but each stops at its longest word. The padding goes where
-    those words do not fit beside it. On a console too narrow for the words
-    alone, only the `keep` columns stop there and Rich cuts the words of the
-    others."""
+    narrow first, but such a word folds, so no character is lost. The padding
+    goes before any word folds. Those of the `keep` columns do not fold: an
+    amount folded onto two lines reads as a smaller one."""
     sizes = [console.measure(Group(column.header, *column.cells)) for column in table.columns]
     widths = [size.maximum for size in sizes]
     words = [size.minimum for size in sizes]
@@ -1122,6 +1121,7 @@ def _narrow_between_words(table: Table, *, keep: tuple[int, ...]) -> None:
         widths[widest] -= 1
     for column, width in zip(table.columns, widths, strict=True):
         column.width = width
+        column.overflow = "fold"
 
 
 def _render_pp_only(awards: list[AwardFlight], *, num_passengers: int = 1) -> None:
@@ -1156,20 +1156,16 @@ def _render_pp_only(awards: list[AwardFlight], *, num_passengers: int = 1) -> No
             )
     rows.sort(key=lambda r: (r[5], r[7]))  # by departure, then miles
     t = Table(title="Award availability", show_header=True, header_style="bold cyan")
-    # `fold` (not the default ellipsis) on the wordy columns so program/route
-    # stay legible instead of truncating to 'Ameri…' / 'MCO→M…'. `source` is a
-    # fixed short token ("PointsPath"/"seats.aero") — leave it unfolded so it
-    # doesn't wrap awkwardly under width pressure.
     t.add_column("source")
-    t.add_column("program", overflow="fold")
+    t.add_column("program")
     t.add_column("flight")
-    t.add_column("route", overflow="fold")
+    t.add_column("route")
     t.add_column("stops")
     t.add_column("departs")
     t.add_column("cabin")
     t.add_column("miles", justify="right")
     t.add_column("tax", justify="right")
-    t.add_column("funded by", overflow="fold")
+    t.add_column("funded by")
     for r in rows:
         note = _seat_note(r[12], num_passengers)
         t.add_row(
@@ -1184,7 +1180,7 @@ def _render_pp_only(awards: list[AwardFlight], *, num_passengers: int = 1) -> No
             _safe_text(_fmt_tax(r[8], r[9])),
             _safe_text(r[10]),
         )
-    _narrow_between_words(t, keep=(6, 7))  # cabin, miles
+    _fold_to_console(t, keep=(5, 6, 7, 8))  # departs, cabin, miles, tax
     console.print(t)
 
 

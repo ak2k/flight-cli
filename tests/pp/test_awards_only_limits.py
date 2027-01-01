@@ -223,3 +223,15 @@ def test_the_awards_only_table_cuts_no_word_on_a_console_that_holds_each_columns
             pp_cli._render_pp_only(awards, num_passengers=4)
             assert _rows(buf.getvalue()) == whole, width
             assert "…" not in buf.getvalue(), width  # a header word
+
+
+def test_a_seat_mark_cuts_no_tax_of_another_award_on_a_narrow_console(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unmarked = _award("AA4671", seats=9, cabin_name="Business")
+    unmarked.cabins[0].tax_usd = 738.0
+    awards = [unmarked, _award("BA180", seats=2, cabin_name="Premium-Economy")]
+    for width in range(50, 110, 5):
+        buf = _capture(monkeypatch, width)
+        pp_cli._render_pp_only(awards, num_passengers=4)
+        assert "$738" in buf.getvalue(), width
