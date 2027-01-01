@@ -14664,7 +14664,7 @@ def seatmap(
         str | None,
         typer.Option(
             "--carrier",
-            help="Carrier IATA. Inferred from flight# if it starts with letters.",
+            help="Carrier IATA. Inferred from the code at the front of the flight number.",
         ),
     ] = None,
     fetch: Annotated[
@@ -14686,11 +14686,12 @@ def seatmap(
 
     flight = flight.upper()
     if carrier is None:
-        prefix = "".join(c for c in flight[:3] if c.isalpha())
-        if not prefix:
+        # An IATA code can hold a digit (B6, F9, 3U), so keeping the letters misreads it.
+        prefix = re.match(r"[A-Z]{2,3}|[A-Z][0-9]|[0-9][A-Z]", flight)
+        if prefix is None:
             err.print("[red]Cannot infer carrier from flight number — pass --carrier IATA.[/]")
             raise typer.Exit(2)
-        carrier = prefix
+        carrier = prefix.group()
 
     parsed = _parse_date(date)
     api_url = seatmap_api_url(
