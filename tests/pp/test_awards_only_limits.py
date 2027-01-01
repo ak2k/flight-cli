@@ -192,3 +192,12 @@ def test_the_awards_only_table_keeps_its_padding_where_every_word_fits(
     buf = _capture(monkeypatch, 110)
     pp_cli._render_pp_only([_award("UA1234", basic=True, seats=2)], num_passengers=4)
     assert "│ UA1234 │" in buf.getvalue()
+
+
+def test_the_awards_only_table_prints_the_miles_figure_whole_on_a_narrow_console(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for width in (80, 60):
+        buf = _capture(monkeypatch, width)
+        pp_cli._render_pp_only([_award("UA1", cabin_name="Business", miles=1_250_000)])
+        assert _rows(buf.getvalue())["UA1"][7] == "1250.0k", width
