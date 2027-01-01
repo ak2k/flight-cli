@@ -99,6 +99,9 @@ def seats_key(api_key: Annotated[str, typer.Argument(help="Partner API key (pro_
     """
     try:
         _seats_auth.save_key(api_key)
+    except _seats_auth.SeatsAuthError as e:
+        err.print(f"[red]{_safe_text(e)}[/]", soft_wrap=True)
+        raise typer.Exit(1) from e
     except OSError as e:
         err.print(
             f"[red]Could not save the key ({_safe_text(type(e).__name__)}): {_safe_text(e)}[/]"
@@ -114,7 +117,11 @@ def seats_whoami() -> None:
     Hits /partnerapi/search with a tiny query to grab the latest
     X-RateLimit-Remaining header. Uses ~1 of your 1000/day quota.
     """
-    key = _seats_auth.load_key()
+    try:
+        key = _seats_auth.load_key()
+    except _seats_auth.SeatsAuthError as e:
+        err.print(f"[red]{_safe_text(e)}[/]", soft_wrap=True)
+        raise typer.Exit(1) from e
     if key is None:
         err.print("[yellow]No Seats.aero key configured.[/]")
         err.print(

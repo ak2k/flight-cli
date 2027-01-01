@@ -1542,14 +1542,18 @@ class ProviderSelection:
         return (str(v).strip(),)
 
 
+def _refuse_config(e: ValueError) -> NoReturn:
+    """Exit 2 naming config.toml and why it does not load."""
+    err.print(f"[red]Failed to load {_quote(str(_config.config_path()))}: {_safe_text(e)}[/]")
+    raise typer.Exit(2) from e
+
+
 def _load_config() -> dict[str, Any]:
     """config.toml parsed, or exit 2 naming the file and why it does not load."""
     try:
         return _config.load()
-    # RecursionError: TOML nested past the parser's recursion limit.
-    except (OSError, ValueError, RecursionError) as e:
-        err.print(f"[red]Failed to load {_quote(str(_config.config_path()))}: {_safe_text(e)}[/]")
-        raise typer.Exit(2) from e
+    except ValueError as e:
+        _refuse_config(e)
 
 
 def _resolve_providers(  # noqa: PLR0912 —single-purpose validator + merge; splitting hurts readability
@@ -12020,6 +12024,9 @@ def _resolve_rps(flag: float | None) -> float:
         if flag is not None:
             return _config.checked_rps(flag, "--rps")
         return _config.http_rps()
+    # Before ValueError, which it subclasses: the file is at fault, not the rate.
+    except _config.ConfigLoadError as e:
+        _refuse_config(e)
     except ValueError as e:
         err.print(f"[red]Bad rps configuration: {_safe_text(e)}[/]")
         raise typer.Exit(2) from e
@@ -12028,7 +12035,10 @@ def _resolve_rps(flag: float | None) -> float:
 def _resolve_impersonate(flag: str | None) -> str:
     if flag is not None:
         return flag
-    return _config.http_impersonate()
+    try:
+        return _config.http_impersonate()
+    except _config.ConfigLoadError as e:
+        _refuse_config(e)
 
 
 def _resolve_no_cache(flag: bool, *, config: dict[str, Any] | None = None) -> bool:
@@ -12036,7 +12046,10 @@ def _resolve_no_cache(flag: bool, *, config: dict[str, Any] | None = None) -> bo
     Without it, env/config decide; `config` None reads the file."""
     if flag:
         return True
-    return _config.cache_disabled(config=config)
+    try:
+        return _config.cache_disabled(config=config)
+    except _config.ConfigLoadError as e:
+        _refuse_config(e)
 
 
 def _resolve_gf_transport(mode: str) -> GfTransportMode:
@@ -14045,6 +14058,21 @@ def calendar(
     )
 
 
+def _award_pairs_for(
+    pairs: list[tuple[str, str]], row: _envelope.CalendarRow
+) -> list[tuple[str, str]]:
+    """The airport pairs one picked date is asked: the first
+    `MAX_AWARD_PAIR_QUERIES`, or, when the pair `row`'s fare is on is a later
+    one, that pair and all but the last of those. A row that names no pair in
+    `pairs` is asked the first ones."""
+    day = cast("dict[str, Any]", row.row)
+    own = (str(day.get("origin")), str(day.get("destination")))
+    first = pairs[:MAX_AWARD_PAIR_QUERIES]
+    if own in pairs and own not in first:
+        return [own, *first[:-1]]
+    return first
+
+
 def _calendar_awards(
     k: int,
     *,
@@ -14076,17 +14104,25 @@ def _calendar_awards(
         _none("no priced day to search")
         return
     pairs = [(o, d) for o in expand_airports(origins) for d in expand_airports(dests) if o != d]
+    # One list a date, all of one length, so the answer splits evenly by date.
+    per_date = [_award_pairs_for(pairs, r) for r in picked]
+    width = len(per_date[0])
     if len(pairs) > MAX_AWARD_PAIR_QUERIES:
-        pairs = pairs[:MAX_AWARD_PAIR_QUERIES]
         note = f"asked the first {MAX_AWARD_PAIR_QUERIES} airport pairs"
+        if any(asked != pairs[:MAX_AWARD_PAIR_QUERIES] for asked in per_date):
+            note = (
+                f"asked {MAX_AWARD_PAIR_QUERIES} airport pairs a date: the first "
+                f"{MAX_AWARD_PAIR_QUERIES}, or the one its fare is on and the first "
+                f"{MAX_AWARD_PAIR_QUERIES - 1}"
+            )
         _envelope.narrow(f"awards: {note}")
         if table:
             err.print(f"[dim]--awards: {_safe_text(note)}[/]")
     queries = [
         LegQuery(origin=o, destination=d, date=r.departure.isoformat(), slice_index=0, label="")
-        for r in picked
+        for r, asked in zip(picked, per_date, strict=True)
         if r.departure is not None
-        for o, d in pairs
+        for o, d in asked
     ]
     try:
         per_query = award_space(
@@ -14104,7 +14140,7 @@ def _calendar_awards(
         return
     entries: list[dict[str, Any]] = []
     for i, r in enumerate(picked):
-        found = per_query[i * len(pairs) : (i + 1) * len(pairs)]
+        found = per_query[i * width : (i + 1) * width]
         flights = [af for per_pair in found for af in per_pair]
         entries.append(
             {
