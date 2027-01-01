@@ -3742,10 +3742,10 @@ def _emit_urls(
         pinned_m = _try_pinned_matrix_url(search, result, idx) if idx is not None else None
         if pinned_m is not None:
             console.print(f"[dim]Matrix ({pinned_label} pinned):[/]")
-            console.print(f"  [link]{_safe_text(pinned_m)}[/]")
+            console.print(f"  [link]{_safe_text(pinned_m)}[/]", soft_wrap=True)
         else:
             console.print("[dim]Matrix deep-link:[/]")
-            console.print(f"  [link]{_safe_text(matrix_deep_link(search))}[/]")
+            console.print(f"  [link]{_safe_text(matrix_deep_link(search))}[/]", soft_wrap=True)
         for note in _matrix_link_caveats(search):
             console.print(f"  [yellow]note: {_safe_text(note)}[/]")
     if google_url:
@@ -3756,12 +3756,14 @@ def _emit_urls(
             pinned = _try_pinned_gflight_url(search, result, idx) if idx is not None else None
             if pinned is not None:
                 console.print(f"[dim]Google Flights ({pinned_label} pinned):[/]")
-                console.print(f"  [link]{_safe_text(pinned)}[/]")
+                console.print(f"  [link]{_safe_text(pinned)}[/]", soft_wrap=True)
                 for note in _pinned_gflight_url_caveats(search):
                     console.print(f"  [yellow]note: {_safe_text(note)}[/]")
             else:
                 console.print("[dim]Google Flights (tfs= structured):[/]")
-                console.print(f"  [link]{_safe_text(google_flights_url(search))}[/]")
+                console.print(
+                    f"  [link]{_safe_text(google_flights_url(search))}[/]", soft_wrap=True
+                )
                 for note in _gflight_url_caveats(search):
                     console.print(f"  [yellow]note: {_safe_text(note)}[/]")
                 # Said, unlike a pin refused for missing data: this refusal is
@@ -4596,7 +4598,7 @@ def _render_open_jaw(
             + ("pinned" if pinned else "tfs= structured")
             + "):[/]"
         )
-        console.print(f"  [link]{_safe_text(url)}[/]")
+        console.print(f"  [link]{_safe_text(url)}[/]", soft_wrap=True)
 
 
 def _open_jaw_object(
@@ -14760,7 +14762,7 @@ def seatmap(
         # Escaped, not bare: this URL is printed to be copied, and rich would
         # read a bracketed segment as markup and drop it from what the user
         # pastes — a wrong URL is worse than a loud failure.
-        console.print(_safe_text(api_url))
+        console.print(_safe_text(api_url), soft_wrap=True)
         return
     try:
         url = fetch_seatmap_url(
@@ -14773,13 +14775,13 @@ def seatmap(
         )
     except Exception as e:
         err.print(f"[red]Seatmap lookup failed:[/] {_safe_text(e)}")
-        console.print(f"[dim]API URL:[/] {_safe_text(api_url)}")
+        console.print(f"[dim]API URL:[/] {_safe_text(api_url)}", soft_wrap=True)
         raise typer.Exit(1) from e
     if url is None:
         err.print("[yellow]No seatmap on file for this flight/aircraft.[/]")
-        console.print(f"[dim]API URL:[/] {_safe_text(api_url)}")
+        console.print(f"[dim]API URL:[/] {_safe_text(api_url)}", soft_wrap=True)
         raise typer.Exit(1)
-    console.print(_safe_text(url))
+    console.print(_safe_text(url), soft_wrap=True)
 
 
 @app.command()
