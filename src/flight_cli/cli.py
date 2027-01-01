@@ -1521,7 +1521,7 @@ class ProviderSelection:
         return (str(v).strip(),)
 
 
-def _resolve_providers(  # noqa: PLR0912 — single-purpose validator + merge; splitting hurts readability
+def _resolve_providers(  # noqa: PLR0912, PLR0915 — single-purpose validator + merge; splitting hurts readability
     *,
     providers: str | None,
     cash_only: bool,
@@ -1558,6 +1558,11 @@ def _resolve_providers(  # noqa: PLR0912 — single-purpose validator + merge; s
         raise typer.Exit(2)
     if legacy_no_pp and legacy_pp_only:
         err.print("[red]--no-pp and --pp-only are mutually exclusive.[/]")
+        raise typer.Exit(2)
+    if cash_only and providers is not None:
+        err.print(
+            "[red]--cash-only asks no award provider, so --providers has no effect; use one.[/]"
+        )
         raise typer.Exit(2)
 
     # Forward legacy intent.
@@ -12172,6 +12177,7 @@ def _refuse_csv_conflicts(
     fare_rules: bool,
     verify: bool,
     enrich: bool,
+    providers: bool,
 ) -> None:
     """`--format csv` is one flat table of cash itineraries: refuse what asks for
     award rows, a second cabin, or a document of its own, before any request."""
@@ -12186,6 +12192,7 @@ def _refuse_csv_conflicts(
             ("--fare-rules", fare_rules),
             ("--verify", verify),
             ("--enrich", enrich),
+            ("--providers", providers),
         )
         if on
     ]
@@ -12735,6 +12742,7 @@ def search(  # noqa: PLR0912, PLR0915 — one branch per flag that refuses or re
             fare_rules=fare_rules,
             verify=verify,
             enrich=fast is False,
+            providers=providers is not None,
         )
         # No award provider is asked: a table of cash rows, as with --cash-only.
         cash_only = True
