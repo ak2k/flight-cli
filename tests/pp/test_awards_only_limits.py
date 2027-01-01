@@ -235,3 +235,34 @@ def test_a_seat_mark_cuts_no_tax_of_another_award_on_a_narrow_console(
         buf = _capture(monkeypatch, width)
         pp_cli._render_pp_only(awards, num_passengers=4)
         assert "$738" in buf.getvalue(), width
+
+
+def _columns(text: str) -> list[str]:
+    """Each column read down the whole table, without the blanks of wrapped cells."""
+    lines = [line for line in text.splitlines() if line[0] in "│┃"]
+    assert all(line[-1] in "│┃" for line in lines), f"the table runs off the console: {text}"
+    cells = [re.split("[│┃]", line)[1:-1] for line in lines]
+    return ["".join("".join(column).split()) for column in zip(*cells, strict=True)]
+
+
+def test_the_awards_only_table_loses_no_character_on_a_narrow_console(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Two awards on one flight, which a check by flight number would merge.
+    awards = [*_awards(), _award("UA1", seats=2, cabin_name="Premium-Economy", miles=125_000)]
+    buf = _capture(monkeypatch)
+    pp_cli._render_pp_only(awards, num_passengers=4)
+    whole = _columns(buf.getvalue())
+    for width in range(21, 110, 4):  # from one character and a border for each column
+        buf = _capture(monkeypatch, width)
+        pp_cli._render_pp_only(awards, num_passengers=4)
+        assert _columns(buf.getvalue()) == whole, width
+
+
+def test_the_awards_only_table_does_not_fail_on_a_console_too_narrow_for_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for width in range(21):
+        buf = _capture(monkeypatch, width)
+        pp_cli._render_pp_only(_awards(), num_passengers=4)
+        assert all(len(line) <= width for line in buf.getvalue().splitlines()), width

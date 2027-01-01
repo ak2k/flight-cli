@@ -15,6 +15,7 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import groupby, islice
+from operator import gt
 from pathlib import Path  # noqa: TC003 - typer evaluates annotations at runtime
 from typing import TYPE_CHECKING, Annotated, Any, Final
 
@@ -1105,8 +1106,8 @@ def _fold_to_console(table: Table, *, keep: tuple[int, ...]) -> None:
     """Rich fits a table wider than the console by narrowing its widest columns,
     and cuts with `…` a word that no longer fits. Here too the widest columns
     narrow first, but such a word folds, so no character is lost. The padding
-    goes before any word folds. Those of the `keep` columns do not fold: an
-    amount folded onto two lines reads as a smaller one."""
+    goes before any word folds. Those of the `keep` columns fold last: an amount
+    folded onto two lines reads as a smaller one."""
     sizes = [console.measure(Group(column.header, *column.cells)) for column in table.columns]
     widths = [size.maximum for size in sizes]
     words = [size.minimum for size in sizes]
@@ -1114,11 +1115,11 @@ def _fold_to_console(table: Table, *, keep: tuple[int, ...]) -> None:
     if sum(words) > room:
         table.padding = (0, 0)
         room += 2 * len(widths)
-    fits = sum(words) <= room
-    floors = [word if fits or i in keep else 1 for i, word in enumerate(words)]
-    while sum(widths) > room and widths != floors:
-        _, widest = max((width, i) for i, width in enumerate(widths) if width > floors[i])
-        widths[widest] -= 1
+    kept = [word if i in keep else 1 for i, word in enumerate(words)]
+    for floors in (words, kept, [1] * len(widths)):
+        while sum(widths) > room and any(map(gt, widths, floors)):
+            _, widest = max((width, i) for i, width in enumerate(widths) if width > floors[i])
+            widths[widest] -= 1
     for column, width in zip(table.columns, widths, strict=True):
         column.width = width
         column.overflow = "fold"
