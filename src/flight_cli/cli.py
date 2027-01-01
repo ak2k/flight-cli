@@ -1535,14 +1535,18 @@ class ProviderSelection:
         return (str(v).strip(),)
 
 
+def _refuse_config(e: ValueError) -> NoReturn:
+    """Exit 2 naming config.toml and why it does not load."""
+    err.print(f"[red]Failed to load {_quote(str(_config.config_path()))}: {_safe_text(e)}[/]")
+    raise typer.Exit(2) from e
+
+
 def _load_config() -> dict[str, Any]:
     """config.toml parsed, or exit 2 naming the file and why it does not load."""
     try:
         return _config.load()
-    # RecursionError: TOML nested past the parser's recursion limit.
-    except (OSError, ValueError, RecursionError) as e:
-        err.print(f"[red]Failed to load {_quote(str(_config.config_path()))}: {_safe_text(e)}[/]")
-        raise typer.Exit(2) from e
+    except ValueError as e:
+        _refuse_config(e)
 
 
 def _resolve_providers(  # noqa: PLR0912 —single-purpose validator + merge; splitting hurts readability
@@ -12013,6 +12017,9 @@ def _resolve_rps(flag: float | None) -> float:
         if flag is not None:
             return _config.checked_rps(flag, "--rps")
         return _config.http_rps()
+    # Before ValueError, which it subclasses: the file is at fault, not the rate.
+    except _config.ConfigLoadError as e:
+        _refuse_config(e)
     except ValueError as e:
         err.print(f"[red]Bad rps configuration: {_safe_text(e)}[/]")
         raise typer.Exit(2) from e
@@ -12021,7 +12028,10 @@ def _resolve_rps(flag: float | None) -> float:
 def _resolve_impersonate(flag: str | None) -> str:
     if flag is not None:
         return flag
-    return _config.http_impersonate()
+    try:
+        return _config.http_impersonate()
+    except _config.ConfigLoadError as e:
+        _refuse_config(e)
 
 
 def _resolve_no_cache(flag: bool, *, config: dict[str, Any] | None = None) -> bool:
@@ -12029,7 +12039,10 @@ def _resolve_no_cache(flag: bool, *, config: dict[str, Any] | None = None) -> bo
     Without it, env/config decide; `config` None reads the file."""
     if flag:
         return True
-    return _config.cache_disabled(config=config)
+    try:
+        return _config.cache_disabled(config=config)
+    except _config.ConfigLoadError as e:
+        _refuse_config(e)
 
 
 def _resolve_gf_transport(mode: str) -> GfTransportMode:
