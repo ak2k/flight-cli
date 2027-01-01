@@ -136,3 +136,22 @@ def test_skill_example_2_runs_on_google(monkeypatch: pytest.MonkeyPatch) -> None
     assert result.exit_code == 0, result.output
     assert called == ["_run_enriched_path"], result.stderr
     assert "Using Matrix" not in result.stderr
+
+
+def test_the_readme_and_the_memory_give_the_merged_tables_google_limit() -> None:
+    readme = " ".join(_text("readme").split())
+    assert (
+        "Google's side of this table sends no page request of its own past 90 s after it "
+        "starts, so a Google that never answers holds Matrix's table about that long; "
+        "Chrome's page loads keep their own limits, and `--fast` and `--backend gflight` "
+        "have no such limit."
+    ) in readme
+    memory = " ".join((_ROUTING_MEMORY.parent / "gf_throttle_ladder.md").read_text().split())
+    assert (
+        "The search that shows Google beside Matrix also limits Google's half to 90 s "
+        "(`cli._GF_HALF_LIMIT_S`, `page_get_limit`): each page GET gets the smaller of "
+        "`REQUEST_TIMEOUT` and the time left, and a GET with none left is not sent and is "
+        "refused as `GfTransportError`, which is not retried. Ladder sleeps are not cut, "
+        "so the total can pass 90 s by one backoff. Chrome's page loads keep their own "
+        "limits, and every other path keeps `REQUEST_TIMEOUT`."
+    ) in memory

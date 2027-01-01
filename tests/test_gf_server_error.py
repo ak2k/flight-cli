@@ -20,6 +20,8 @@ import time
 from typing import TYPE_CHECKING, Any, override
 
 import pytest
+from curl_cffi.requests import exceptions as curl_exc
+from fli.search.client import REQUEST_TIMEOUT  # pyright: ignore[reportMissingTypeStubs]
 from typer.testing import CliRunner
 
 from conftest import GFLIGHT_PAGE_DIR, _ds1, _page
@@ -32,6 +34,7 @@ from flight_cli._gf_errors import (
     GfResultsWithheldError,
     GfSearchServerError,
     GfThrottledError,
+    GfTransportError,
 )
 from flight_cli.models import SearchResult
 from test_gf_full_board import _DEP, _RET, _SEARCH, _URL, _no_matrix, _one_way_filters
@@ -617,3 +620,57 @@ def test_the_default_search_names_the_page_without_results_beside_matrix(
         result.stdout
     )
     assert "page shape" not in result.output
+
+
+def test_a_google_that_never_answers_holds_the_merged_table_ninety_seconds(
+    gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every GET hangs until its own timeout; Matrix has answered."""
+    clock = _Clock()
+
+    class _Hung:
+        def get(self, _url: str, *, timeout: float, **_kw: object) -> object:
+            clock.now += timeout
+            raise curl_exc.Timeout("no byte received")
+
+    fake = gf_session("")
+    monkeypatch.setattr(fake, "_session", _Hung)
+    monkeypatch.setattr(gfid, "time", clock)
+
+    async def matrix_into(state: dict[str, Any], *_args: object) -> None:
+        state["matrix"] = SearchResult.from_api(json.loads(_MATRIX.read_text()))
+
+    monkeypatch.setattr(cli, "_matrix_into", matrix_into)
+    argv = [*_SEARCH, "JFK", "LHR", "--dep", _DEP.isoformat(), "--gf-transport", "http"]
+    result = CliRunner().invoke(cli.app, argv, env={"COLUMNS": "250"})
+    assert result.exit_code == 0, result.output
+    assert "Google Flights was unreachable" in result.stdout
+    assert "showing Matrix only" in result.stdout
+    assert 60 < clock.now <= 100
+
+
+def test_a_page_get_past_its_limit_is_not_sent_and_the_limit_ends_with_its_block(
+    gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = _Clock()
+    timeouts: list[float] = []
+
+    class _Session:
+        def get(self, _url: str, *, timeout: float, **_kw: object) -> object:
+            timeouts.append(timeout)
+            return None
+
+    client = gf_session("")
+    monkeypatch.setattr(client, "_session", _Session)
+    monkeypatch.setattr(gfid, "time", clock)
+
+    assert "page_get_limit" in vars(gfid)
+    with vars(gfid)["page_get_limit"](20.0):
+        gfid._get_search_page(client, _URL)
+        clock.now = 19.9995
+        with pytest.raises(GfTransportError) as refused:
+            gfid._get_search_page(client, _URL)
+    gfid._get_search_page(client, _URL)
+
+    assert type(refused.value) is GfTransportError
+    assert timeouts == [20.0, REQUEST_TIMEOUT]
