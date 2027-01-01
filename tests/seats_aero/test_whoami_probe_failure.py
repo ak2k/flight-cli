@@ -71,9 +71,11 @@ def test_a_probe_with_no_usable_answer_prints_one_line_and_exits_1(
         assert result.stderr == line + "\n"
 
 
-def _whoami_answered_with(monkeypatch: pytest.MonkeyPatch, answer: bytes) -> Result:
+def _whoami_answered_with(
+    monkeypatch: pytest.MonkeyPatch, answer: bytes, key: str = "pro_fake"
+) -> Result:
     """Run the command against raw bytes that httpx itself parses."""
-    monkeypatch.setenv(auth.API_KEY_ENV, "pro_fake")
+    monkeypatch.setenv(auth.API_KEY_ENV, key)
     pool = partial(
         httpcore.AsyncConnectionPool, network_backend=httpcore.AsyncMockBackend([answer])
     )
@@ -171,6 +173,18 @@ def test_a_setting_the_http_client_refuses_is_one_line_without_its_value(
     assert result.exit_code == 1
     assert result.stderr == (
         f"Probe failed: the HTTP client cannot use the key, proxy or TLS settings ({error})\n"
+    )
+
+
+def test_a_key_the_http_client_cannot_send_is_not_quoted(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _whoami_answered_with(monkeypatch, b"HTTP/1.1 200 OK\r\n\r\n", key="pro_SEC\nRET")
+
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert result.exit_code == 1
+    assert "SEC" not in result.stderr
+    assert "RET" not in result.stderr
+    assert result.stderr == (
+        "Probe failed: the HTTP client cannot send the request (LocalProtocolError)\n"
     )
 
 
