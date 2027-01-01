@@ -6,6 +6,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import typer
 from typer.testing import CliRunner
 
 from flight_cli import cli
@@ -14,6 +15,7 @@ if TYPE_CHECKING:
     import pytest
 
 _SKILL = Path(__file__).parents[1] / ".claude" / "skills" / "flight-search" / "SKILL.md"
+_README = Path(__file__).parents[1] / "README.md"
 
 
 def test_an_end_before_the_start_is_refused_before_any_backend(
@@ -34,3 +36,26 @@ def test_an_end_before_the_start_is_refused_before_any_backend(
     assert (result.exit_code, result.stdout) == (2, "")
     assert f"--end '{end.isoformat()}' is before --start '{start.isoformat()}'" in err
     assert "An `--end` before `--start` exits 2 before any backend is asked." in _SKILL.read_text()
+
+
+def test_detail_refuses_a_window_that_ends_before_it_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The window is the calendar's, so `detail` refuses it in `calendar`'s words."""
+    sent: list[object] = []
+
+    def _answer(search: object, *_a: object) -> object:
+        sent.append(search)
+        raise typer.Exit(0)
+
+    monkeypatch.setattr(cli, "_run", _answer)
+    start = date.today() + timedelta(days=60)
+    end = start - timedelta(days=5)
+    args = ["detail", "JFK", "LAX", "--dep", start.isoformat(), "--no-cache"]
+    refused = CliRunner().invoke(cli.app, [*args, "--end", end.isoformat()])
+    err = " ".join(refused.stderr.split())
+    assert (refused.exit_code, refused.stdout, sent) == (2, "", [])
+    assert f"--end '{end.isoformat()}' is before --start '{start.isoformat()}'" in err
+    one_day = CliRunner().invoke(cli.app, [*args, "--end", start.isoformat()])
+    assert (one_day.exit_code, len(sent)) == (0, 1), one_day.output
+    assert "# detail exits 2 on an --end before --start (default: --dep)." in _README.read_text()
