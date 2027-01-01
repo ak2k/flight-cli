@@ -181,7 +181,7 @@ credential; `--format json` gives the same checks as a document.
 | `matrix-spa-key` | the key Matrix's page serves, and whether it is the one in use; nothing is cached |
 | `matrix-search` | one live Matrix search, JFK-LAX 30 days out; passes only on a priced solution |
 | `google-http`, `google-browser` | the same search on Google Flights' page over http and in Chrome; passes only on a priced row. Chrome is skipped when patchright or Chrome is missing |
-| `pointspath`, `seats-aero` | one authenticated request each when credentials are stored, skipped otherwise. The seats.aero check spends one unit of its daily quota |
+| `pointspath`, `seats-aero` | one authenticated request each when credentials are stored, skipped otherwise. The seats.aero check spends one unit of its daily quota. A seats.aero key that holds a line break, a NUL or a non-ASCII character fails that check with no request, and `flight auth seats-aero key` does not save it. |
 
 It exits 0 when nothing failed, 75 when every failure is a throttle, brownout
 or outage worth retrying, and 1 otherwise. Each failure names its cause; a
