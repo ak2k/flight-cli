@@ -505,19 +505,26 @@ def _require_airports(origin: str, destination: str) -> tuple[tuple[str, ...], t
 
 
 def _refuse_invalid_airports[**P](build: Callable[P, Leg]) -> Callable[P, Leg]:
-    """`build`, answering a value the model rejects with one line and exit 2.
+    """`build`, answering a value the model rejects, or a leg from an airport to
+    itself, with one line and exit 2.
 
     `Leg.of` checks every airport code with pydantic, and the `ValidationError`
-    of a mistyped one would otherwise reach the terminal as a traceback."""
+    of a mistyped one would otherwise reach the terminal as a traceback. The two
+    ends are compared with city codes expanded, so `NYC JFK` is still asked."""
 
     @wraps(build)
     def run(*args: P.args, **kwargs: P.kwargs) -> Leg:
         try:
-            return build(*args, **kwargs)
+            leg = build(*args, **kwargs)
         except ValidationError as e:
             problem = e.errors()[0]["msg"].removeprefix("Value error, ")
             err.print(f"[red]{_safe_text(problem)}[/]")
             raise typer.Exit(2) from None
+        ends = expand_airports(leg.origins)
+        if len(ends) == 1 and expand_airports(leg.destinations) == ends:
+            err.print(f"[red]origin and destination are the same airport: {_quote(ends[0])}[/]")
+            raise typer.Exit(2)
+        return leg
 
     return run
 
