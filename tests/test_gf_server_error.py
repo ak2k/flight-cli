@@ -10,6 +10,7 @@ in the other it comes before `ds:4`.
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import gzip
 import json
@@ -703,3 +704,25 @@ def test_a_backend_gflight_search_has_the_limit_only_beside_matrix(
     result = CliRunner().invoke(cli.app, [*argv, "--backend", "gflight", *flags])
     assert ("showing Matrix only" in result.stdout) is limited, result.output
     assert (60 < clock.now <= 100) if limited else (clock.now >= 3 * REQUEST_TIMEOUT)
+
+
+def test_a_page_get_whose_session_lookup_outlasts_the_limit_is_not_sent(
+    gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A thread's first lookup builds its session, which takes time of its own."""
+    clock = _Clock()
+    sent: list[float] = []
+
+    def get(_url: str, *, timeout: float, **_kw: object) -> None:
+        sent.append(timeout)
+
+    def session() -> SimpleNamespace:
+        clock.now += 0.005
+        return SimpleNamespace(get=get)
+
+    client = gf_session("")
+    monkeypatch.setattr(client, "_session", session)
+    monkeypatch.setattr(gfid, "time", clock)
+    with gfid.page_get_limit(0.002), contextlib.suppress(GfTransportError):
+        gfid._get_search_page(client, _URL)
+    assert sent == []

@@ -510,6 +510,18 @@ def page_get_limit(seconds: float) -> Generator[None]:
         _page_deadline.reset(token)
 
 
+def _page_get_timeout() -> float:
+    """The timeout of a page GET sent now, or a refusal; see `page_get_limit`."""
+    deadline = _page_deadline.get()
+    if deadline is None:
+        return REQUEST_TIMEOUT
+    left = deadline - time.monotonic()
+    if left < _SHORTEST_TIMEOUT_S:
+        # Not a `_RetryableTransportError`: a retry would be refused too.
+        raise GfTransportError("the time allowed for Google's pages ran out")
+    return min(REQUEST_TIMEOUT, left)
+
+
 @contextlib.contextmanager
 def search_escalation() -> Generator[None]:
     """Make every GF call inside this block one search: on `auto` the first
@@ -1961,16 +1973,11 @@ def _get_search_page(client: Any, url: str) -> Any:
     pinning at the pin that met the outage rather than spending a ladder on
     each of the ten."""
     client._rate_limiter.acquire()  # pyright: ignore[reportAny]  # fli/curl_cffi untyped
-    timeout = REQUEST_TIMEOUT
-    deadline = _page_deadline.get()
-    if deadline is not None:
-        left = deadline - time.monotonic()
-        if left < _SHORTEST_TIMEOUT_S:
-            # Not a `_RetryableTransportError`: a retry would be refused too.
-            raise GfTransportError("the time allowed for Google's pages ran out")
-        timeout = min(timeout, left)
     try:
-        return client._session().get(  # pyright: ignore[reportAny]  # fli/curl_cffi untyped
+        # Before the time left is read: a thread's first lookup builds its session.
+        session = client._session()  # pyright: ignore[reportAny]  # fli/curl_cffi untyped
+        timeout = _page_get_timeout()
+        return session.get(  # pyright: ignore[reportAny]  # fli/curl_cffi untyped
             url,
             impersonate="chrome",
             # Per request, never on the session: every other request fli makes
