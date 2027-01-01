@@ -11,9 +11,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
 from conftest import LITERAL_DATES_NOW
-from flight_cli import _envelope
+from flight_cli import _config, _envelope, cli
 from flight_cli.providers import registry
 from flight_cli.providers.base import AwardFlight, CabinAward, LegQuery, record_failure
 from test_calendar_formats import _BODY, _ROUTE, _envelope_of, _run, _serve
@@ -239,3 +240,143 @@ def test_an_award_provider_that_failed_narrows_the_answer(monkeypatch: pytest.Mo
     env = _calendar_awards()
     assert env["complete"] is False
     assert "Awards incomplete: Seats.aero failed (ReadTimeout)." in env["notes"]
+
+
+def test_the_providers_are_asked_with_the_options_config_toml_sets(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`calendar --awards` asks for the programs and airlines a search asks for."""
+    (tmp_path / "config.toml").write_text(
+        '[providers.sa]\nsources = ["aeroplan"]\n'
+        '[providers.pp]\nairlines = ["United", "Delta"]\ncabins = ["Business"]\n'
+    )
+    monkeypatch.setenv("FLIGHT_CLI_CONFIG_DIR", str(tmp_path))
+    _serve(monkeypatch, _BODY)
+    asked: list[tuple[Any, Any]] = []
+    cabins: list[Any] = []
+
+    async def _gather(legs: list[LegQuery], **kw: Any) -> tuple[list[list[AwardFlight]], list[Any]]:
+        asked.append((kw.get("seats_sources"), kw.get("pp_airlines")))
+        cabins.append(kw.get("cabins"))
+        return ([[] for _ in legs], [])
+
+    monkeypatch.setattr(registry, "gather_awards", _gather)
+    monkeypatch.setattr(registry, "has_any_configured", lambda: True)
+    result = _run(*_ROUTE, "--gf-transport", "http", "--awards", "1", *_ENVELOPE)
+    assert result.exit_code == 0, result.output
+    assert asked == [(("aeroplan",), ("United", "Delta"))]
+    # The calendar's own cabin is the one asked, whatever config.toml lists.
+    assert cabins == [("Economy",)]
+    root = Path(__file__).resolve().parent.parent
+    readme = " ".join((root / "README.md").read_text().split())
+    assert (
+        "`[providers.seats-aero] sources` and `[providers.pp] airlines` in config.toml apply "
+        "as they do to `search`; `cabins` does not, as the calendar's own cabin is the one "
+        "asked. A config.toml that does not load exits 2 before any request." in readme
+    )
+
+
+def test_a_config_toml_that_does_not_load_stops_only_an_award_calendar(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`--awards` alone reads the file, and refuses it as `search` does."""
+    (tmp_path / "config.toml").write_text("[providers.pp\n")
+    monkeypatch.setenv("FLIGHT_CLI_CONFIG_DIR", str(tmp_path))
+    matrix = _serve(monkeypatch, _BODY)
+    asked = _providers(monkeypatch)
+    # Both given, so the calendar's own `[http]` settings need no read of the file.
+    calendar = (*_ROUTE, "--gf-transport", "http", "--rps", "10", "--impersonate", "chrome")
+    result = _run(*calendar, "--awards", "1", *_ENVELOPE)
+    assert result.exit_code == 2, result.output
+    assert "Failed to load" in result.stderr
+    assert result.stdout == ""
+    assert (matrix, asked) == ([], [])
+    plain = _run(*calendar, *_ENVELOPE)
+    assert plain.exit_code == 0, plain.output
+    assert matrix
+
+
+def test_a_config_toml_nested_past_the_recursion_limit_stops_an_award_calendar(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """tomllib raises RecursionError on it, which is neither an OSError nor a ValueError."""
+    (tmp_path / "config.toml").write_text("a=" + "[" * 20_000 + "]" * 20_000)
+    monkeypatch.setenv("FLIGHT_CLI_CONFIG_DIR", str(tmp_path))
+    matrix = _serve(monkeypatch, _BODY)
+    asked = _providers(monkeypatch)
+    calendar = (*_ROUTE, "--gf-transport", "http", "--rps", "10", "--impersonate", "chrome")
+    result = _run(*calendar, "--awards", "1", *_ENVELOPE)
+    assert result.exit_code == 2, repr(result.exception)
+    assert "Failed to load" in result.stderr
+    assert result.stdout == ""
+    assert (matrix, asked) == ([], [])
+
+
+def test_a_config_toml_broken_while_the_calendar_runs_does_not_stop_the_award_query(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The award query follows config.toml as it was before the calendar was asked."""
+    config = tmp_path / "config.toml"
+    config.write_text('[cache]\nenabled = false\n[providers.sa]\nsources = ["aeroplan"]\n')
+    monkeypatch.setenv("FLIGHT_CLI_CONFIG_DIR", str(tmp_path))
+    _serve(monkeypatch, _BODY)
+    answer = cli.MatrixClient.execute
+
+    async def _execute(*args: Any, **kw: Any) -> Any:
+        config.write_text("[providers.sa\n")
+        return await answer(*args, **kw)
+
+    monkeypatch.setattr(cli.MatrixClient, "execute", _execute)
+    asked: list[tuple[Any, Any]] = []
+
+    async def _gather(legs: list[LegQuery], **kw: Any) -> tuple[list[list[AwardFlight]], list[Any]]:
+        asked.append((kw.get("seats_sources"), kw.get("refresh")))
+        return ([[] for _ in legs], [])
+
+    monkeypatch.setattr(registry, "gather_awards", _gather)
+    monkeypatch.setattr(registry, "has_any_configured", lambda: True)
+    # Not `_run`: its --no-cache leaves the cache setting of config.toml unread.
+    args = (*_ROUTE, "--gf-transport", "http", "--awards", "1", *_ENVELOPE)
+    result = CliRunner().invoke(cli.app, args)
+    assert result.exit_code == 0, repr(result.exception)
+    assert config.read_text() == "[providers.sa\n"
+    assert asked == [(("aeroplan",), True)]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_an_award_calendar_reads_its_cache_setting_with_the_provider_options(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, enabled: bool
+) -> None:
+    """One read of config.toml settles both, so a file that stops loading after it
+    changes neither what Matrix nor what the providers are asked."""
+    config = tmp_path / "config.toml"
+    config.write_text(f"[cache]\nenabled = {str(enabled).lower()}\n")
+    monkeypatch.setenv("FLIGHT_CLI_CONFIG_DIR", str(tmp_path))
+    read = _config.load
+
+    def _load() -> dict[str, Any]:
+        found = read()
+        config.write_text("[providers.sa\n")
+        return found
+
+    monkeypatch.setattr(_config, "load", _load)
+    _serve(monkeypatch, _BODY)
+    answer = cli.MatrixClient.execute
+    cached: list[Any] = []
+
+    async def _execute(*args: Any, **kw: Any) -> Any:
+        cached.append(kw["cache"])
+        return await answer(*args, **kw)
+
+    async def _gather(legs: list[LegQuery], **kw: Any) -> tuple[list[list[AwardFlight]], list[Any]]:
+        cached.append(not kw["refresh"])
+        return ([[] for _ in legs], [])
+
+    monkeypatch.setattr(cli.MatrixClient, "execute", _execute)
+    monkeypatch.setattr(registry, "gather_awards", _gather)
+    monkeypatch.setattr(registry, "has_any_configured", lambda: True)
+    # Not `_run`: its --no-cache leaves the cache setting of config.toml unread.
+    http = ("--gf-transport", "http", "--rps", "10", "--impersonate", "chrome")
+    result = CliRunner().invoke(cli.app, (*_ROUTE, *http, "--awards", "1", *_ENVELOPE))
+    assert result.exit_code == 0, repr(result.exception)
+    assert cached == [enabled, enabled]
