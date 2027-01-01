@@ -115,6 +115,7 @@ flight calendar NYC PAR --start 2026-10-20 --end 2026-11-19 -d 5-7
 # column (MIA→CDG) or beside a trip length another pair priced, and as
 # origin/destination in --json. A calendar of one airport pair has no route
 # column; give detail its codes.
+# detail exits 2 on an --end before --start (default: --dep).
 flight detail MIA CDG --dep 2026-06-10 --return 2026-06-16 --duration 5-7 \
     --routing "LH+" --ext "MAXCONNECT 2:00" --depart-times morning
 
