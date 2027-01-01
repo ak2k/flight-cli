@@ -191,6 +191,10 @@ def test_providers_beside_a_cash_only_search_is_documented_as_a_usage_error() ->
     assert "`--verify`, `--enrich` and `--providers` are usage errors (exit 2)" in readme
     assert "--cash-only skips it, so # --providers cannot be combined with it;" in readme
     assert "(--providers cannot be combined with --cash-only)" in readme
+    skill = (_ROOT / ".claude" / "skills" / "flight-search" / "SKILL.md").read_text()
+    assert "`--verify`, `--enrich` and `--providers` are usage errors (exit 2)" in skill
+    assert "show only the cash table; refused beside `--providers` (exit 2)" in skill
+    assert "refused beside `--cash-only` and `--format csv` (exit 2)" in skill
 
 
 def test_csv_asks_no_award_provider(monkeypatch: pytest.MonkeyPatch) -> None:
