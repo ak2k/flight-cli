@@ -14,7 +14,6 @@ from urllib.parse import quote
 
 import anyio
 import httpx
-import structlog
 from pydantic import BaseModel, Field, ValidationError
 
 from ._api_key import ApiKeyResolutionError, invalidate_cache, resolve_api_key
@@ -22,12 +21,15 @@ from ._calendar_split import is_empty_calendar
 from ._gf_common import cache_dir
 from ._http import HttpTransport
 from .domain import CalendarFollowup, CalendarSearch, Search, SpecificDateSearch
+from .log import get_logger
 from .models import BookingDetailsResult, CalendarResult, FareRulesResult, Location, SearchResult
 from .wire import booking_details_body, fare_rules_body, to_wire
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
+
+    from structlog.stdlib import BoundLogger
 
 # Re-export so callers can `from flight_cli.client import ApiKeyResolutionError`.
 __all__ = [
@@ -52,7 +54,7 @@ _CALENDAR_BROWNOUT_DELAY_S = 5.0
 REPORT_URL = "https://github.com/ak2k/flight-cli/issues"
 _SHAPE_DIR = "shape-changes"
 
-log: structlog.stdlib.BoundLogger = structlog.get_logger(__name__)  # pyright: ignore[reportAny]
+log: BoundLogger = get_logger(__name__)
 
 
 class MatrixApiError(Exception):
@@ -287,10 +289,12 @@ class MatrixClient:
         """Run any flavor of search. Returns SearchResult or CalendarResult
         depending on the search variant. A calendar answer with no priced day is
         asked for again, up to `_CALENDAR_BROWNOUT_RETRIES` more times, and the
-        last answer is returned if none is priced."""
+        last answer is returned if none is priced. A calendar with `beside_pairs`
+        set is asked once: its empty answer is final."""
         body = to_wire(search).as_json()
         res = await self._execute_body(search, body, cache=cache)
-        for _ in range(_CALENDAR_BROWNOUT_RETRIES):
+        once = isinstance(search, CalendarSearch) and search.beside_pairs
+        for _ in range(0 if once else _CALENDAR_BROWNOUT_RETRIES):
             if not (isinstance(res, CalendarResult) and is_empty_calendar(res)):
                 break
             await anyio.sleep(_CALENDAR_BROWNOUT_DELAY_S)

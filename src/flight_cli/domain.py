@@ -336,6 +336,9 @@ class CalendarSearch(_SearchBase):
 
     kind: Literal["calendar"] = "calendar"
     window: CalendarWindow
+    # Marks the combined query of a round trip whose airport pairs are asked
+    # beside it. It is not sent to Matrix.
+    beside_pairs: bool = False
 
     @field_validator("legs")
     @classmethod

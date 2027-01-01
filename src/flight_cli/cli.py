@@ -2243,7 +2243,8 @@ def _run_calendar(
         # query ask the one currency the merge can compare fares in.
         search = with_fanout_currency(search)
         subs = split_calendar_search(search, max_per_query)
-        floor = search if len(search.legs) == _ROUND_TRIP_LEGS else None
+        if len(search.legs) == _ROUND_TRIP_LEGS:
+            floor = search.model_copy(update={"beside_pairs": True})
     n = len(subs) + (1 if floor is not None else 0)
     multi = bool(subs)  # split returns [] when one query already covers the request
     conc = min(n, max(1, max_concurrency)) if multi else 3
@@ -10548,6 +10549,7 @@ def _run_gflight_multi(
     (`_CabinSearches`, led by `sort_by`, default the first cabin) every cabin's
     outbound page, then every cabin's pins, are two fan-outs inside that one
     ladder and one event loop."""
+    from ._gf_browser import second_ctrl_c_exits  # noqa: PLC0415 — patchright off the import path
     from ._gflight_ids import search_escalation, shared_throttle_ladder  # noqa: PLC0415
 
     if gf_mode == TRANSPORT_BROWSER:
@@ -10618,7 +10620,11 @@ def _run_gflight_multi(
             {cab: plan.led(cab, pins, pages[cab]) for cab in cabins if cab in pages}, results
         )
 
-    with shared_throttle_ladder(), search_escalation():
+    # The exit comes first and no `interrupt_guard` goes inside it: a Ctrl-C
+    # reaches the main thread alone, and `anyio.run` waits for every worker,
+    # one parked on the throttle ladder among them. Every cabin here is on http,
+    # so no Chrome is open to close.
+    with second_ctrl_c_exits(), shared_throttle_ladder(), search_escalation():
         try:
             anyio.run(go)
         except (typer.Exit, typer.Abort):

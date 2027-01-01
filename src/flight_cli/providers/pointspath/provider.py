@@ -15,8 +15,8 @@ from typing import TYPE_CHECKING
 
 import anyio
 import anyio.to_thread
-import structlog
 
+from ...log import get_logger
 from ...pp.auth import get_valid_tokens, load_tokens
 from ...pp.client import (
     DEFAULT_AIRLINES,
@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     )
     from ..base import LegQuery
 
-log: BoundLogger = structlog.get_logger(__name__)  # pyright: ignore[reportAny]
+log: BoundLogger = get_logger(__name__)
 
 
 def _cabin_awards(pricing: list[PerCabinMilesPricing]) -> list[CabinAward]:

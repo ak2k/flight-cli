@@ -1174,6 +1174,8 @@ def _serialize_award(af: AwardFlight) -> dict[str, Any]:
                 "miles": c.miles,
                 "tax_usd": c.tax_usd,
                 "tax_currency": c.tax_currency,
+                "is_basic_economy": c.is_basic_economy,
+                "remaining_seats": c.remaining_seats,
             }
             for c in af.cabins
         ],

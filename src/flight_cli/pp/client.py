@@ -22,9 +22,9 @@ from typing import TYPE_CHECKING, Any, cast
 import anyio
 import anyio.to_thread
 import httpx
-import structlog
 
 from .._envelope import narrow
+from ..log import get_logger
 from ..providers.base import (
     answer_deadline,
     deadline_reason,
@@ -41,7 +41,7 @@ if TYPE_CHECKING:
 
     from structlog.stdlib import BoundLogger
 
-log: BoundLogger = structlog.get_logger(__name__)  # pyright: ignore[reportAny]
+log: BoundLogger = get_logger(__name__)
 
 _JsonDict = dict[str, Any]
 
