@@ -135,6 +135,35 @@ def test_an_unknown_impersonate_is_refused_before_a_request_naming_where_it_was_
     assert _config.http_impersonate() == "chrome997"
 
 
+@pytest.mark.parametrize(
+    ("config", "said"),
+    [
+        (b"[http\nimpersonate = ", "Expected ']'"),
+        (b'[http]\nimpersonate = "\xff"\n', "'utf-8' codec can't decode"),
+        (b"a=" + b"[" * 20_000 + b"]" * 20_000, "maximum recursion depth exceeded"),
+        (None, "Is a directory"),
+    ],
+    ids=["malformed", "not-utf-8", "nested-too-deep", "a-directory"],
+)
+def test_a_config_that_does_not_load_is_refused_where_the_browser_name_is_read(
+    _config_dir: Path, config: bytes | None, said: str
+) -> None:
+    path = _config_dir / "config.toml"
+    path.mkdir() if config is None else path.write_bytes(config)
+    dep = (date.today() + timedelta(days=60)).isoformat()
+    # `--rps` given, so the browser name is the first setting to need the file.
+    for command in (
+        ["airport", "london"],
+        ["calendar", "JFK", "LHR", "--start", dep, "--end", dep, "-d", "7", "--rps", "1"],
+        ["detail", "JFK", "LHR", "--dep", dep, "--rps", "1"],
+    ):
+        result = CliRunner().invoke(cli.app, command, env={"COLUMNS": "80"})
+        assert (result.exit_code, result.stdout) == (2, ""), (command, repr(result.exception))
+        assert result.stderr.startswith("Bad impersonate configuration: ")
+        assert said in result.stderr
+        assert result.stderr.count("\n") == 1
+
+
 # ─────────────────────────── no-cache resolution ────────────────────────
 
 
