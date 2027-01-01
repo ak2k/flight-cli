@@ -14038,6 +14038,21 @@ def calendar(
     )
 
 
+def _award_pairs_for(
+    pairs: list[tuple[str, str]], row: _envelope.CalendarRow
+) -> list[tuple[str, str]]:
+    """The airport pairs one picked date is asked: the first
+    `MAX_AWARD_PAIR_QUERIES`, or, when the pair `row`'s fare is on is a later
+    one, that pair and all but the last of those. A row that names no pair in
+    `pairs` is asked the first ones."""
+    day = cast("dict[str, Any]", row.row)
+    own = (str(day.get("origin")), str(day.get("destination")))
+    first = pairs[:MAX_AWARD_PAIR_QUERIES]
+    if own in pairs and own not in first:
+        return [own, *first[:-1]]
+    return first
+
+
 def _calendar_awards(
     k: int,
     *,
@@ -14069,17 +14084,25 @@ def _calendar_awards(
         _none("no priced day to search")
         return
     pairs = [(o, d) for o in expand_airports(origins) for d in expand_airports(dests) if o != d]
+    # One list a date, all of one length, so the answer splits evenly by date.
+    per_date = [_award_pairs_for(pairs, r) for r in picked]
+    width = len(per_date[0])
     if len(pairs) > MAX_AWARD_PAIR_QUERIES:
-        pairs = pairs[:MAX_AWARD_PAIR_QUERIES]
         note = f"asked the first {MAX_AWARD_PAIR_QUERIES} airport pairs"
+        if any(asked != pairs[:MAX_AWARD_PAIR_QUERIES] for asked in per_date):
+            note = (
+                f"asked {MAX_AWARD_PAIR_QUERIES} airport pairs a date: the first "
+                f"{MAX_AWARD_PAIR_QUERIES}, or the one its fare is on and the first "
+                f"{MAX_AWARD_PAIR_QUERIES - 1}"
+            )
         _envelope.narrow(f"awards: {note}")
         if table:
             err.print(f"[dim]--awards: {_safe_text(note)}[/]")
     queries = [
         LegQuery(origin=o, destination=d, date=r.departure.isoformat(), slice_index=0, label="")
-        for r in picked
+        for r, asked in zip(picked, per_date, strict=True)
         if r.departure is not None
-        for o, d in pairs
+        for o, d in asked
     ]
     try:
         per_query = award_space(
@@ -14097,7 +14120,7 @@ def _calendar_awards(
         return
     entries: list[dict[str, Any]] = []
     for i, r in enumerate(picked):
-        found = per_query[i * len(pairs) : (i + 1) * len(pairs)]
+        found = per_query[i * width : (i + 1) * width]
         flights = [af for per_pair in found for af in per_pair]
         entries.append(
             {

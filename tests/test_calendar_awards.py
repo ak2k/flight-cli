@@ -18,6 +18,7 @@ from flight_cli import _config, _envelope, cli
 from flight_cli.providers import registry
 from flight_cli.providers.base import AwardFlight, CabinAward, LegQuery, record_failure
 from test_calendar_formats import _BODY, _ROUTE, _envelope_of, _run, _serve
+from test_calendar_split import _pair_client, _result
 
 pytestmark = pytest.mark.time_machine(LITERAL_DATES_NOW)
 
@@ -176,6 +177,81 @@ def test_a_metro_calendar_asks_at_most_eight_airport_pairs_a_date(
     assert "awards: asked the first 8 airport pairs" in _envelope_of(result)["notes"]
 
 
+_OWN_PAIR_NOTE = (
+    "asked 8 airport pairs a date: the first 8, or the one its fare is on and the first 7"
+)
+_METRO_PAIRS = [
+    (o, d) for o in ("JFK", "LGA", "EWR") for d in ("LHR", "LGW", "STN", "LTN", "LCY", "SEN")
+]
+_METRO_ROUTE = ("calendar", "NYC", "LON", "--start", "2026-10-20", "--end", "2026-11-16", "-d", "7")
+
+
+@pytest.mark.parametrize(
+    ("cheap", "note"),
+    [
+        pytest.param(("EWR", "LHR"), _OWN_PAIR_NOTE, id="past-the-eighth"),
+        pytest.param(("JFK", "LGW"), "asked the first 8 airport pairs", id="among-the-first"),
+    ],
+)
+def test_a_metro_calendar_asks_the_airport_pair_its_cheapest_fare_is_on(
+    monkeypatch: pytest.MonkeyPatch, cheap: tuple[str, str], note: str
+) -> None:
+    """A date is picked for the fare of one pair, so that pair is among the eight asked."""
+    day = {p: "USD300.00" if p == cheap else "USD500.00" for p in _METRO_PAIRS}
+    _pair_client(monkeypatch, {p: _result({10: {31: (v, 1, {7: v})}}) for p, v in day.items()})
+    asked = _providers(monkeypatch)
+    result = _run(*_METRO_ROUTE, "--gf-transport", "http", "--awards", "1", *_ENVELOPE)
+    assert result.exit_code == 0, result.output
+    assert len(asked) == len(set(asked)) == 8
+    assert f"{cheap[0]}-{cheap[1]} 2026-10-31" in asked
+    assert f"awards: {note}" in _envelope_of(result)["notes"]
+
+
+def test_each_date_of_a_metro_calendar_asks_its_own_airport_pair(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two dates priced by different pairs each ask their own eight, and each
+    date's answer is read from its own eight queries."""
+    fares = {p: {30: "USD500.00", 31: "USD500.00"} for p in _METRO_PAIRS}
+    fares["EWR", "LHR"][30] = "USD300.00"
+    fares["JFK", "LGW"][31] = "USD310.00"
+    _pair_client(
+        monkeypatch,
+        {p: _result({10: {d: (v, 1, {7: v}) for d, v in f.items()}}) for p, f in fares.items()},
+    )
+    asked = _providers(monkeypatch)
+    result = _run(*_METRO_ROUTE, "--gf-transport", "http", "--awards", "2", *_ENVELOPE)
+    assert result.exit_code == 0, result.output
+    first = [f"{o}-{d}" for o, d in _METRO_PAIRS[:8]]
+    assert asked == [f"{p} 2026-10-30" for p in ["EWR-LHR", *first[:7]]] + [
+        f"{p} 2026-10-31" for p in first
+    ]
+    env = _envelope_of(result)
+    # The stub has space on October 31 alone, the second date picked.
+    assert [(e["departure"], e["available"]) for e in env["awards"]] == [
+        ("2026-10-30", False),
+        ("2026-10-31", True),
+    ]
+    assert f"awards: {_OWN_PAIR_NOTE}" in env["notes"]
+
+
+def test_a_date_priced_on_no_listed_airport_pair_asks_the_first_eight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The combined query of a round trip can price a date, and it names the
+    codes as typed, not one pair."""
+    combined = ("NYC", "LON")
+    fares = dict.fromkeys(_METRO_PAIRS, "USD500.00") | {combined: "USD300.00"}
+    _pair_client(monkeypatch, {p: _result({10: {31: (v, 1, {7: v})}}) for p, v in fares.items()})
+    asked = _providers(monkeypatch)
+    result = _run(*_METRO_ROUTE, "--gf-transport", "http", "--awards", "1", *_ENVELOPE)
+    assert result.exit_code == 0, result.output
+    env = _envelope_of(result)
+    assert [(r["row"]["origin"], r["row"]["destination"]) for r in env["results"]] == [combined]
+    assert asked == [f"{o}-{d} 2026-10-31" for o, d in _METRO_PAIRS[:8]]
+    assert "awards: asked the first 8 airport pairs" in env["notes"]
+
+
 def test_the_award_search_asks_the_cabin_by_its_provider_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -223,6 +299,15 @@ def test_the_docs_name_the_awards_option() -> None:
     assert "deserves its own design" not in readme
     skill = (root / ".claude" / "skills" / "flight-search" / "SKILL.md").read_text()
     assert "`--awards K` (the table or `--format envelope`, not `--fast`" in skill
+
+
+def test_the_readme_says_which_airport_pairs_a_date_is_asked() -> None:
+    root = Path(__file__).resolve().parent.parent
+    readme = " ".join((root / "README.md").read_text().split())
+    assert (
+        "one query per date and airport pair (at most 8 pairs a date: the first 8, or, "
+        "when the date's cheapest fare is on a later pair, that pair and the first 7)."
+    ) in readme
 
 
 def test_an_award_provider_that_failed_narrows_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
