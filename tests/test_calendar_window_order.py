@@ -59,3 +59,23 @@ def test_detail_refuses_a_window_that_ends_before_it_starts(
     one_day = CliRunner().invoke(cli.app, [*args, "--end", start.isoformat()])
     assert (one_day.exit_code, len(sent)) == (0, 1), one_day.output
     assert "# detail exits 2 on an --end before --start (default: --dep)." in _README.read_text()
+
+
+def test_detail_compares_the_end_with_a_typed_start_not_with_dep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[object] = []
+
+    def _answer(search: object, *_a: object) -> object:
+        sent.append(search)
+        raise typer.Exit(0)
+
+    monkeypatch.setattr(cli, "_run", _answer)
+    dep = date.today() + timedelta(days=60)
+    start, end = dep + timedelta(days=10), dep + timedelta(days=5)
+    args = ["detail", "JFK", "LAX", "--dep", dep.isoformat(), "--no-cache"]
+    window = ["--start", start.isoformat(), "--end", end.isoformat()]
+    result = CliRunner().invoke(cli.app, [*args, *window])
+    err = " ".join(result.stderr.split())
+    assert (result.exit_code, result.stdout, sent) == (2, "", [])
+    assert f"--end '{end.isoformat()}' is before --start '{start.isoformat()}'" in err
