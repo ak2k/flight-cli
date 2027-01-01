@@ -726,3 +726,20 @@ def test_a_page_get_whose_session_lookup_outlasts_the_limit_is_not_sent(
     with gfid.page_get_limit(0.002), contextlib.suppress(GfTransportError):
         gfid._get_search_page(client, _URL)
     assert sent == []
+
+
+def test_a_request_timeout_curl_reads_as_no_limit_sends_no_page_get_under_the_limit(
+    gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """fli accepts `FLI_TIMEOUT=0.0005`, which curl gets as 0 ms: no limit."""
+    sent: list[float] = []
+
+    def get(_url: str, *, timeout: float, **_kw: object) -> None:
+        sent.append(timeout)
+
+    client = gf_session("")
+    monkeypatch.setattr(client, "_session", lambda: SimpleNamespace(get=get))
+    monkeypatch.setattr(gfid, "REQUEST_TIMEOUT", 0.0005)
+    with gfid.page_get_limit(20.0), contextlib.suppress(GfTransportError):
+        gfid._get_search_page(client, _URL)
+    assert sent == []

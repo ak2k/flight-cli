@@ -515,11 +515,11 @@ def _page_get_timeout() -> float:
     deadline = _page_deadline.get()
     if deadline is None:
         return REQUEST_TIMEOUT
-    left = deadline - time.monotonic()
-    if left < _SHORTEST_TIMEOUT_S:
+    timeout = min(REQUEST_TIMEOUT, deadline - time.monotonic())
+    if timeout < _SHORTEST_TIMEOUT_S:
         # Not a `_RetryableTransportError`: a retry would be refused too.
         raise GfTransportError("the time allowed for Google's pages ran out")
-    return min(REQUEST_TIMEOUT, left)
+    return timeout
 
 
 @contextlib.contextmanager
