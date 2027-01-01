@@ -10549,6 +10549,7 @@ def _run_gflight_multi(
     (`_CabinSearches`, led by `sort_by`, default the first cabin) every cabin's
     outbound page, then every cabin's pins, are two fan-outs inside that one
     ladder and one event loop."""
+    from ._gf_browser import second_ctrl_c_exits  # noqa: PLC0415 — patchright off the import path
     from ._gflight_ids import search_escalation, shared_throttle_ladder  # noqa: PLC0415
 
     if gf_mode == TRANSPORT_BROWSER:
@@ -10619,7 +10620,11 @@ def _run_gflight_multi(
             {cab: plan.led(cab, pins, pages[cab]) for cab in cabins if cab in pages}, results
         )
 
-    with shared_throttle_ladder(), search_escalation():
+    # The exit comes first and no `interrupt_guard` goes inside it: a Ctrl-C
+    # reaches the main thread alone, and `anyio.run` waits for every worker,
+    # one parked on the throttle ladder among them. Every cabin here is on http,
+    # so no Chrome is open to close.
+    with second_ctrl_c_exits(), shared_throttle_ladder(), search_escalation():
         try:
             anyio.run(go)
         except (typer.Exit, typer.Abort):

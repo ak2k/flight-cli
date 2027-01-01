@@ -6,7 +6,11 @@ sleeps, so it passes or fails with the machine's load. The cases here hold the
 worker on an event that is never set and place the second signal by
 construction, so the process either ends within `_EXIT_WITHIN` or never does.
 Each runs a real process: only a real signal shows whether the interpreter's
-shutdown, which joins the worker, can be interrupted."""
+shutdown, which joins the worker, can be interrupted.
+
+A multi-cabin search ends on its first Ctrl-C. Its case sends that one signal
+while both cabins wait on the throttle ladder, whose backoff outlasts
+`_PARKED_EXIT_WITHIN`."""
 
 from __future__ import annotations
 
@@ -15,6 +19,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -266,3 +271,92 @@ def test_only_an_auto_weave_arms_the_exit(
     cli._run_the_weave(_nothing, {}, mode)
 
     assert armed_seen == [expected]
+
+
+# A two-cabin search under a wall that never lifts, with a backoff of an hour:
+# one cabin's worker owns the ladder and sleeps it, the other is parked on the
+# owner's outcome. The SIGINT is sent once both cabins have met the wall, to the
+# main thread by name, since a signal to the process can land on another thread.
+_PARKED_CABIN_PROBE = textwrap.dedent(
+    """
+    import signal, sys, threading, time
+    from flight_cli import _gflight_ids as gfid
+    from flight_cli import cli
+    from flight_cli._gf_errors import GfThrottledError
+    from test_gf_chunked_search import _DEP
+
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    met = threading.Semaphore(0)
+
+    def throttled(*_a, **_kw):
+        met.release()
+        raise GfThrottledError("the wall")
+
+    def sender():
+        met.acquire()
+        met.acquire()
+        time.sleep(0.3)
+        print("BOTH_CABINS_THROTTLED", flush=True)
+        signal.pthread_kill(threading.main_thread().ident, signal.SIGINT)
+
+    gfid._one_call = throttled
+    gfid._backoff_for = lambda _rung: 3600.0
+    threading.Thread(target=sender, daemon=True).start()
+    cli.app(
+        ["search", "--cash-only", "--no-google-url", "--no-matrix-url", "JFK", "LHR",
+         "--dep", _DEP.isoformat(), "--cabin", "economy,business",
+         "--gf-transport", sys.argv[1]]
+    )
+    """
+)
+
+
+# Under `_EXIT_WITHIN`: a run that fails only after that bound outlasts the
+# time a single red run at the base is given.
+_PARKED_EXIT_WITHIN = 60.0
+
+
+@pytest.mark.parametrize("mode", ["http", "auto"])
+def test_the_first_ctrl_c_ends_a_cabin_fan_out_parked_on_the_throttle_ladder(mode: str) -> None:
+    proc = subprocess.Popen(  # noqa: S603 — this interpreter and a literal probe
+        [sys.executable, "-c", _PARKED_CABIN_PROBE, mode],
+        cwd=Path(__file__).parent,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert proc.stdout is not None
+    # Read first, so that the clock starts at the signal and not at the imports.
+    sent = proc.stdout.readline()
+    status: int | None = None
+    try:
+        out, err = proc.communicate(timeout=_PARKED_EXIT_WITHIN)
+        status = proc.returncode
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out, err = proc.communicate()
+
+    assert sent == "BOTH_CABINS_THROTTLED\n", (sent, out, err)
+    assert status == 130, (out, err)
+    assert "Traceback" not in err
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def test_the_exit_docstring_says_a_first_ctrl_c_ends_an_unguarded_run() -> None:
+    assert (
+        "Entered with no `interrupt_guard` inside it, it ends the process on the first Ctrl-C."
+        in _one_line(gfb.second_ctrl_c_exits.__doc__ or "")
+    )
+
+
+def test_the_ladder_memory_says_a_cabin_fan_out_exits_on_the_first_ctrl_c() -> None:
+    memory = Path(__file__).parents[1] / "docs" / "memories" / "gf_throttle_ladder.md"
+
+    assert (
+        "Its first Ctrl-C flushes both streams and exits 130 without waiting for a worker "
+        "(`_gf_browser.second_ctrl_c_exits`, entered with no `interrupt_guard` inside it)."
+        in _one_line(memory.read_text(encoding="utf-8"))
+    )
