@@ -155,3 +155,12 @@ def test_the_readme_and_the_memory_give_the_merged_tables_google_limit() -> None
         "so the total can pass 90 s by one backoff. Chrome's page loads keep their own "
         "limits, and every other path keeps `REQUEST_TIMEOUT`."
     ) in memory
+
+
+def test_the_readme_gives_the_limit_to_a_backend_gflight_search_beside_matrix() -> None:
+    readme = " ".join(_text("readme").split())
+    assert (
+        "Of the `--backend gflight` searches, only those that skip this comparison go without "
+        "the limit, as with `--fast` or with `--format json` and no `--enrich`; `flight search "
+        "JFK LHR --dep 2026-10-20 --backend gflight` makes the comparison and has the limit."
+    ) in readme

@@ -17,6 +17,7 @@ import re
 import socket
 import threading
 import time
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, override
 
 import pytest
@@ -674,3 +675,31 @@ def test_a_page_get_past_its_limit_is_not_sent_and_the_limit_ends_with_its_block
 
     assert type(refused.value) is GfTransportError
     assert timeouts == [20.0, REQUEST_TIMEOUT]
+
+
+@pytest.mark.parametrize(
+    ("flags", "limited"), [((), True), (("--fast",), False), (("--format", "json"), False)]
+)
+def test_a_backend_gflight_search_has_the_limit_only_beside_matrix(
+    flags: tuple[str, ...],
+    limited: bool,
+    gf_session: Callable[..., Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The `--backend gflight` searches the README tells apart. Every GET hangs."""
+    clock = _Clock()
+
+    def hang(_url: str, *, timeout: float, **_kw: object) -> object:
+        clock.now += timeout
+        raise curl_exc.Timeout("no byte received")
+
+    async def matrix_into(state: dict[str, Any], *_args: object) -> None:
+        state["matrix"] = SearchResult.from_api(json.loads(_MATRIX.read_text()))
+
+    monkeypatch.setattr(gf_session(""), "_session", lambda: SimpleNamespace(get=hang))
+    monkeypatch.setattr(gfid, "time", clock)
+    monkeypatch.setattr(cli, "_matrix_into", matrix_into)
+    argv = [*_SEARCH, "JFK", "LHR", "--dep", _DEP.isoformat(), "--gf-transport", "http"]
+    result = CliRunner().invoke(cli.app, [*argv, "--backend", "gflight", *flags])
+    assert ("showing Matrix only" in result.stdout) is limited, result.output
+    assert (60 < clock.now <= 100) if limited else (clock.now >= 3 * REQUEST_TIMEOUT)
