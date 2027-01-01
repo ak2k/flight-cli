@@ -120,7 +120,8 @@ a count), and every answer already in is kept, joined and rendered. The
 deadline sits on each request and not around a provider's whole search, which
 would also cancel the merge of the answers that did arrive. A refresh the login
 refuses is not tried again for the same token by the requests queued behind it;
-each raises the same `PPAuthError`.
+each raises the same `PPAuthError`. A refresh answered 200 without an access
+token is such a refusal.
 
 Measured on the skill's Example 2 (`NYC MUC`, business, round trip: 6 pairs x 2
 cabins x 17 airlines = 204 PointsPath requests) before the change: Matrix
