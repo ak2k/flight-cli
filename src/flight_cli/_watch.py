@@ -1,6 +1,6 @@
 """`flight watch add|list|rm|run`: saved watch specs, and a one-shot price check of each;
 `run` sends nothing, saves each priced watch's lowest fare in `watches-seen.json` and
-names the change since the last run, and nothing notifies yet.
+names the change since each watch was last priced, and nothing notifies yet.
 
 The store is `watches.json` in the config directory: `FLIGHT_CLI_CONFIG_DIR` (the
 override `_config.py` honors), else `$XDG_CONFIG_HOME/flight-cli`, else
@@ -97,7 +97,7 @@ class Watch(BaseModel):
 
 
 class _Seen(BaseModel):
-    """The lowest fare a watch's line printed at its last run."""
+    """The lowest fare a watch's line printed when it was last priced."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
@@ -202,8 +202,8 @@ def _load() -> list[Watch]:
 
 
 def _load_seen() -> dict[str, _Seen]:
-    """What the last runs saw. A file that cannot be read or does not validate is
-    no history: the next run that prices a watch replaces it."""
+    """The fare each watch had when last priced. A file that cannot be read or does
+    not validate is no history: the next run that prices a watch replaces it."""
     try:
         return _SEEN.validate_json(seen_path().read_bytes())
     except (OSError, ValidationError):
@@ -228,7 +228,7 @@ def _remember(fares: dict[str, _Seen]) -> None:
 watch_app = typer.Typer(
     add_completion=False,
     no_args_is_help=True,
-    help="Saved route watches; `run` prices each once and names the change since the last run.",
+    help="Saved route watches; `run` prices each once and names the change since last priced.",
 )
 
 
@@ -312,17 +312,17 @@ def _poll(w: Watch, last: _Seen | None) -> tuple[str, _Seen | None]:
     change = ""
     if last is not None and last.watch == w and last.currency == unit and math.isfinite(price):
         if price == last.amount:
-            change = ", same as the last run"
+            change = ", same as when last priced"
         else:
             before = f"{unit} {_digits(last.amount)}".strip()
-            change = f", {'down' if price < last.amount else 'up'} from {before} at the last run"
+            change = f", {'down' if price < last.amount else 'up'} from {before} when last priced"
     fare = _Seen(watch=w, amount=price, currency=unit, day=day) if math.isfinite(price) else None
     return f"{head}: lowest {amount} on {day}{verdict}{change}", fare
 
 
 @watch_app.command("run")
 def watch_run() -> None:
-    """Price each saved watch once and print a line each, with the change since the last run.
+    """Price each saved watch once and print a line each, with the change since last priced.
 
     The lowest fares are saved in `watches-seen.json`; nothing is sent.
     """
