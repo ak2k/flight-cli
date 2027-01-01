@@ -14,8 +14,12 @@ import contextlib
 import contextvars
 import gzip
 import json
+import os
+import pathlib
 import re
 import socket
+import subprocess
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -23,7 +27,9 @@ from typing import TYPE_CHECKING, Any, override
 
 import pytest
 from curl_cffi.requests import exceptions as curl_exc
-from fli.search.client import REQUEST_TIMEOUT  # pyright: ignore[reportMissingTypeStubs]
+from fli.search.client import (  # pyright: ignore[reportMissingTypeStubs]
+    DEFAULT_TIMEOUT as REQUEST_TIMEOUT,
+)
 from typer.testing import CliRunner
 
 from conftest import GFLIGHT_PAGE_DIR, _ds1, _page
@@ -52,7 +58,6 @@ from test_gf_rung_parity import (
 )
 
 if TYPE_CHECKING:
-    import pathlib
     from collections.abc import Callable
 
     from click.testing import Result
@@ -624,6 +629,13 @@ def test_the_default_search_names_the_page_without_results_beside_matrix(
     assert "page shape" not in result.output
 
 
+@pytest.fixture(autouse=True)
+def _flis_default_timeout(monkeypatch: pytest.MonkeyPatch) -> None:  # pyright: ignore[reportUnusedFunction] - autouse pytest fixture
+    """A 90 s limit shows on the clock only beside GETs of a known length, and an
+    inherited `FLI_TIMEOUT` would change theirs."""
+    monkeypatch.setattr(gfid, "REQUEST_TIMEOUT", REQUEST_TIMEOUT)
+
+
 def test_a_google_that_never_answers_holds_the_merged_table_ninety_seconds(
     gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -743,3 +755,24 @@ def test_a_request_timeout_curl_reads_as_no_limit_sends_no_page_get_under_the_li
     with gfid.page_get_limit(20.0), contextlib.suppress(GfTransportError):
         gfid._get_search_page(client, _URL)
     assert sent == []
+
+
+def test_the_limit_tests_hold_whatever_fli_timeout_the_run_inherits(tmp_path: pathlib.Path) -> None:
+    """fli reads `FLI_TIMEOUT` at import, so only a new process sees another one."""
+    limit_tests = [
+        test_a_google_that_never_answers_holds_the_merged_table_ninety_seconds,
+        test_a_page_get_past_its_limit_is_not_sent_and_the_limit_ends_with_its_block,
+        test_a_backend_gflight_search_has_the_limit_only_beside_matrix,
+    ]
+    done = subprocess.run(  # noqa: S603 — this interpreter, on tests of this file
+        [
+            *(sys.executable, "-m", "pytest", "-p", "no:cacheprovider", f"--basetemp={tmp_path}/t"),
+            *(f"{__file__}::{test.__name__}" for test in limit_tests),
+        ],
+        cwd=pathlib.Path(__file__).parents[1],
+        env={**os.environ, "FLI_TIMEOUT": "5"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout
