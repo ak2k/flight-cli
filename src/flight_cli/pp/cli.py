@@ -702,7 +702,13 @@ def _deliver_awards(
 
 
 def award_space(
-    queries: list[LegQuery], *, cabin: str, num_passengers: int, no_cache: bool = False
+    queries: list[LegQuery],
+    *,
+    cabin: str,
+    num_passengers: int,
+    no_cache: bool = False,
+    airlines: str | None = None,
+    seats_sources: tuple[str, ...] | None = None,
 ) -> list[list[AwardFlight]]:
     """Every query's awards across the configured providers that can seat the
     party in `cabin`, one list each, within `AWARD_DEADLINE_SECS`; what the
@@ -711,11 +717,17 @@ def award_space(
     from ..providers import registry  # noqa: PLC0415 - looked up at call time
 
     name = _normalize_cabin(cabin)
+    explicit_airlines = _parse_csv(airlines, ()) if airlines else None
 
     async def _go() -> tuple[list[list[AwardFlight]], list[ProviderFailure]]:
         with award_run(AWARD_DEADLINE_SECS) as run:
             per_query, providers = await registry.gather_awards(
-                queries, cabins=(name,), num_passengers=num_passengers, refresh=no_cache
+                queries,
+                cabins=(name,),
+                num_passengers=num_passengers,
+                pp_airlines=explicit_airlines,
+                seats_sources=seats_sources,
+                refresh=no_cache,
             )
             try:
                 return per_query, run.failures

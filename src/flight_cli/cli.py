@@ -13860,6 +13860,13 @@ def calendar(
     )
     window = CalendarWindow(start=sd, end=ed, duration_min=dmin, duration_max=dmax)
     search = CalendarSearch(legs=legs, options=opts, window=window)
+    # config.toml's provider options, as `search` reads them, for the award query
+    # alone; read here so a file that does not load stops before any request.
+    sel = (
+        _resolve_providers(providers=None, cash_only=False, awards_only=False, provider_opt=())
+        if awards
+        else None
+    )
 
     # Fast layer: the GF grid alone, for a Tier-1 window the search page can ask.
     # Without `--fast` Matrix answers first and in full, and Google's price graph
@@ -13897,9 +13904,10 @@ def calendar(
                 depart_times=depart_times,
             ),
         )
-        if awards:
+        if sel is not None:
             _calendar_awards(
                 awards,
+                sel=sel,
                 origins=origins,
                 dests=dests,
                 cabin=_CABIN_TO_PP_NAME[opts.cabin],
@@ -13994,6 +14002,7 @@ def calendar(
 def _calendar_awards(
     k: int,
     *,
+    sel: ProviderSelection,
     origins: tuple[str, ...],
     dests: tuple[str, ...],
     cabin: str,
@@ -14035,7 +14044,12 @@ def _calendar_awards(
     ]
     try:
         per_query = award_space(
-            queries, cabin=cabin, num_passengers=num_passengers, no_cache=no_cache
+            queries,
+            cabin=cabin,
+            num_passengers=num_passengers,
+            no_cache=no_cache,
+            airlines=sel.pp_airlines(),
+            seats_sources=sel.seats_sources(),
         )
     except Exception as e:  # noqa: BLE001 - an award failure must not lose the calendar
         _envelope.narrow()
