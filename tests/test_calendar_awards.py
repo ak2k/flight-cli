@@ -239,3 +239,57 @@ def test_an_award_provider_that_failed_narrows_the_answer(monkeypatch: pytest.Mo
     env = _calendar_awards()
     assert env["complete"] is False
     assert "Awards incomplete: Seats.aero failed (ReadTimeout)." in env["notes"]
+
+
+def test_the_providers_are_asked_with_the_options_config_toml_sets(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`calendar --awards` asks for the programs and airlines a search asks for."""
+    (tmp_path / "config.toml").write_text(
+        '[providers.sa]\nsources = ["aeroplan"]\n'
+        '[providers.pp]\nairlines = ["United", "Delta"]\ncabins = ["Business"]\n'
+    )
+    monkeypatch.setenv("FLIGHT_CLI_CONFIG_DIR", str(tmp_path))
+    _serve(monkeypatch, _BODY)
+    asked: list[tuple[Any, Any]] = []
+    cabins: list[Any] = []
+
+    async def _gather(legs: list[LegQuery], **kw: Any) -> tuple[list[list[AwardFlight]], list[Any]]:
+        asked.append((kw.get("seats_sources"), kw.get("pp_airlines")))
+        cabins.append(kw.get("cabins"))
+        return ([[] for _ in legs], [])
+
+    monkeypatch.setattr(registry, "gather_awards", _gather)
+    monkeypatch.setattr(registry, "has_any_configured", lambda: True)
+    result = _run(*_ROUTE, "--gf-transport", "http", "--awards", "1", *_ENVELOPE)
+    assert result.exit_code == 0, result.output
+    assert asked == [(("aeroplan",), ("United", "Delta"))]
+    # The calendar's own cabin is the one asked, whatever config.toml lists.
+    assert cabins == [("Economy",)]
+    root = Path(__file__).resolve().parent.parent
+    readme = " ".join((root / "README.md").read_text().split())
+    assert (
+        "`[providers.seats-aero] sources` and `[providers.pp] airlines` in config.toml apply "
+        "as they do to `search`; `cabins` does not, as the calendar's own cabin is the one "
+        "asked. A config.toml that does not load exits 2 before any request." in readme
+    )
+
+
+def test_a_config_toml_that_does_not_load_stops_only_an_award_calendar(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`--awards` alone reads the file, and refuses it as `search` does."""
+    (tmp_path / "config.toml").write_text("[providers.pp\n")
+    monkeypatch.setenv("FLIGHT_CLI_CONFIG_DIR", str(tmp_path))
+    matrix = _serve(monkeypatch, _BODY)
+    asked = _providers(monkeypatch)
+    # Both given, so the calendar's own `[http]` settings need no read of the file.
+    calendar = (*_ROUTE, "--gf-transport", "http", "--rps", "10", "--impersonate", "chrome")
+    result = _run(*calendar, "--awards", "1", *_ENVELOPE)
+    assert result.exit_code == 2, result.output
+    assert "Failed to load" in result.stderr
+    assert result.stdout == ""
+    assert (matrix, asked) == ([], [])
+    plain = _run(*calendar, *_ENVELOPE)
+    assert plain.exit_code == 0, plain.output
+    assert matrix
