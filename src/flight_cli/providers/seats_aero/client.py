@@ -23,8 +23,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import httpx
-import structlog
 
+from ...log import get_logger
 from .auth import get_key
 from .models import CachedSearchResponse, SeatsAvailabilityItem
 
@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 
     from structlog.stdlib import BoundLogger
 
-log: BoundLogger = structlog.get_logger(__name__)  # pyright: ignore[reportAny]
+log: BoundLogger = get_logger(__name__)
 
 API_BASE = "https://seats.aero/partnerapi"
 
