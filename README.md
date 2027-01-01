@@ -296,7 +296,7 @@ flight auth pp login --tokens-file ~/Downloads/pp_tokens.json
 # {"access_token": "...", "refresh_token": "...", "user": {"email": "..."}}
 ```
 
-Once tokens are saved, refresh is automatic for the lifetime of the refresh-token chain (~indefinite, modulo the rotation race in mode 2).
+Once tokens are saved, refresh is automatic for the lifetime of the refresh-token chain (~indefinite, modulo the rotation race in mode 2). A refresh answered 200 without an access token is an auth failure, and the stored tokens stay as they were.
 
 ### How PointsPath airline selection works
 

@@ -198,17 +198,27 @@ def refresh(tokens: Tokens) -> Tokens:
     )
     if r.status_code != HTTPStatus.OK:
         raise PPAuthError(f"Supabase refresh failed: HTTP {r.status_code} {r.text[:200]}")
-    data: _JsonDict = r.json()
+    # The body can hold a token, so the message names the failure's type alone.
     try:
-        expires_at = _expires_at(int(time.time()) + int(data.get("expires_in", 3600)))
-    except (OverflowError, ValueError) as e:
-        raise PPAuthError(f"Supabase refresh answered an unusable expires_in: {e}") from e
-    new = Tokens(
-        access_token=data["access_token"],
-        refresh_token=data.get("refresh_token") or tokens.refresh_token,
-        expires_at=expires_at,
-        user_email=(cast("_JsonDict", data.get("user") or {})).get("email") or tokens.user_email,
-    )
+        data: _JsonDict = r.json()
+        try:
+            expires_at = _expires_at(int(time.time()) + int(data.get("expires_in", 3600)))
+        except (OverflowError, ValueError) as e:
+            raise PPAuthError(f"Supabase refresh answered an unusable expires_in: {e}") from e
+        user = cast("_JsonDict", data.get("user") or {})
+        new = Tokens(
+            access_token=_field(data, "access_token", str) or "",
+            refresh_token=data.get("refresh_token") or tokens.refresh_token,
+            expires_at=expires_at,
+            user_email=user.get("email") or tokens.user_email,
+        )
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:
+        raise PPAuthError(
+            f"Supabase refresh answered a body that cannot be read ({type(e).__name__})"
+        ) from e
+    # Absent, null or empty: saved, it would replace a login that can still refresh.
+    if not new.access_token:
+        raise PPAuthError("Supabase refresh answered without an access token")
     # Only persist if the on-disk store is the source of truth (not env override).
     if not os.environ.get("PP_ACCESS_TOKEN"):
         save_tokens(new)
