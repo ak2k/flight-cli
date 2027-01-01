@@ -458,6 +458,20 @@ def _resolve_duration(duration: str, *, round_trip: bool) -> tuple[int, int]:
     return _parse_duration(_DEFAULT_CALENDAR_DURATION)
 
 
+def _window_end(start: date, end: str | None) -> date:
+    """The typed --end, or 30 days after the start."""
+    if end:
+        return _parse_date(end)
+    try:
+        return start + timedelta(days=30)
+    except OverflowError as e:
+        err.print(
+            f"[red]the default --end, 30 days after {_quote(start.isoformat())}, "
+            "is past 9999-12-31; give --end.[/]"
+        )
+        raise typer.Exit(2) from e
+
+
 def _require_window_order(start: date, end: date) -> None:
     """Exit 2 on a window that ends before it starts.
 
@@ -13828,7 +13842,7 @@ def calendar(
     ccy = _resolve_currency(currency)
     origins, dests = _require_airports(origin, destination)
     sd = _parse_date(start)
-    ed = _parse_date(end) if end else sd + timedelta(days=30)
+    ed = _window_end(sd, end)
     _require_window_order(sd, ed)
     if one_way:
         _refuse_return_only_flags(
@@ -14388,7 +14402,8 @@ def detail(
             remedy="add --return",
         )
     sd = _parse_date(start) if start else dep_d
-    ed = _parse_date(end) if end else sd + timedelta(days=30)
+    ed = _window_end(sd, end)
+    _require_window_order(sd, ed)
     dmin, dmax = _resolve_duration(duration, round_trip=ret_d is not None)
 
     legs = (
