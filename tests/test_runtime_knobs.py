@@ -9,18 +9,21 @@ helpers and the underlying _config functions independently.
 from __future__ import annotations
 
 from datetime import date, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import typer
 from typer.testing import CliRunner
 
 from flight_cli import _config, cli
+from flight_cli import _gflight_ids as gfid
 from flight_cli.cli import (
     _resolve_impersonate,
     _resolve_no_cache,
     _resolve_rps,
 )
+from flight_cli.domain import Cabin
+from test_gf_full_board import _boards_per_cabin, _matrix_multi, _multi_cabin, _partial
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -177,6 +180,29 @@ def test_a_config_that_does_not_load_is_refused_where_the_browser_name_is_read(
         assert result.stderr.startswith("Bad impersonate configuration: ")
         assert said in result.stderr
         assert result.stderr.count("\n") == 1
+
+
+def test_a_refused_hand_off_names_the_cabins_google_had_rows_for(
+    _config_dir: Path, monkeypatch: MonkeyPatch
+) -> None:
+    had = "Google Flights had rows for COACH; --backend gflight shows them."
+    matrix = _matrix_multi(monkeypatch)
+
+    def _invoke(*args: str) -> tuple[int, int, bool]:
+        matrix.clear()
+        result = CliRunner().invoke(cli.app, _multi_cabin(*args))
+        return result.exit_code, len(matrix), had in " ".join(result.stderr.split())
+
+    _partial(monkeypatch, business_dropped=7)
+    assert _invoke("--impersonate", "chrome999") == (2, 0, True)
+    assert _invoke("--rps", "0") == (2, 0, True)
+    assert _invoke("--impersonate", "chrome") == (0, 1, False)
+
+    # Google had no rows in either cabin, so there are none to name.
+    emptied: list[Any] = gfid.Board(dropped=7)
+    _boards_per_cabin(monkeypatch, {Cabin.COACH: emptied, Cabin.BUSINESS: emptied})
+    result = CliRunner().invoke(cli.app, _multi_cabin("--impersonate", "chrome999"))
+    assert (result.exit_code, "had rows" in result.stderr) == (2, False)
 
 
 # ─────────────────────────── no-cache resolution ────────────────────────

@@ -13190,6 +13190,17 @@ def search(  # noqa: PLR0912, PLR0915 — one branch per flag that refuses or re
             else:
                 err.print("[dim]Using Matrix: every Google Flights cabin query failed.[/]")
             google_answered = hand_off.answered
+            try:
+                rps, impersonate = _resolve_rps(rps), _resolve_impersonate(impersonate)
+            except typer.Exit:
+                # Google's rows are set aside by now, and Matrix is never asked.
+                if google_answered:
+                    err.print(
+                        "[yellow]Google Flights had rows for "
+                        f"{_safe_text(', '.join(c.value for c in google_answered))}; "
+                        "--backend gflight shows them.[/]"
+                    )
+                raise
         _run_matrix_path_multi(
             legs=legs,
             opts=opts,
