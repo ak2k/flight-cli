@@ -215,7 +215,9 @@ enriched path's `--split` runs on the worker that ran the round trip, inside one
 
 A multi-cabin search does not escalate: it fans its cabins out on http under
 `auto`, since a thread per cabin escalating would be a Chrome per cabin on one
-profile.
+profile. Its first Ctrl-C flushes both streams and exits 130 without waiting for
+a worker (`_gf_browser.second_ctrl_c_exits`, entered with no `interrupt_guard`
+inside it).
 
 ## GF throttle (per client-context, dynamic) — handle reactively, not with a fixed cap
 
