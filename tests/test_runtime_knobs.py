@@ -30,8 +30,23 @@ if TYPE_CHECKING:
 
 @pytest.fixture
 def _config_dir(tmp_path: Path, monkeypatch: MonkeyPatch) -> Path:
+    # A value exported in the shell would win over the test's config.toml.
+    for name in (_config.RPS_ENV, _config.IMPERSONATE_ENV, _config.NO_CACHE_ENV):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv(_config.CONFIG_DIR_ENV, str(tmp_path))
     return tmp_path
+
+
+def test_a_setting_exported_in_the_shell_does_not_reach_these_tests(
+    monkeypatch: MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    monkeypatch.setenv(_config.RPS_ENV, "3")
+    monkeypatch.setenv(_config.IMPERSONATE_ENV, "safari")
+    monkeypatch.setenv(_config.NO_CACHE_ENV, "1")
+    _ = request.getfixturevalue("_config_dir")
+    assert _resolve_rps(None) == _config.DEFAULT_RPS
+    assert _resolve_impersonate(None) == _config.DEFAULT_IMPERSONATE
+    assert _resolve_no_cache(False) is False
 
 
 # ─────────────────────────── rps resolution ─────────────────────────────
