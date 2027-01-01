@@ -187,6 +187,8 @@ IATA-prefix matches the carrier; we keep prefixes intact for codeshares
 `flight seatmap <ORIG> <DEST> <FLIGHTNO> --date YYYY-MM-DD [--aircraft ...]`
 exposes the resolution flow. `--no-fetch` skips the HTTP and just prints
 the travelarrow URL.
+Without `--carrier`, the carrier is the code at the front of the flight
+number (`AA100`, `B6123`, `3U8888`), and a bare number is refused.
 
 ## What we DON'T parse
 
