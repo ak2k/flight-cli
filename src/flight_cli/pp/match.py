@@ -32,7 +32,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-import structlog
+from ..log import get_logger
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 if TYPE_CHECKING:
     from structlog.stdlib import BoundLogger
 
-log: BoundLogger = structlog.get_logger(__name__)  # pyright: ignore[reportAny]
+log: BoundLogger = get_logger(__name__)
 
 # (FLIGHT_NUMBER_UPPER_NOSPACE, "YYYY-MM-DD", ORIGIN_UPPER, DEST_UPPER)
 MatchKey = tuple[str, str, str, str]

@@ -1521,13 +1521,24 @@ class ProviderSelection:
         return (str(v).strip(),)
 
 
-def _resolve_providers(  # noqa: PLR0912, PLR0915 — single-purpose validator + merge; splitting hurts readability
+def _load_config() -> dict[str, Any]:
+    """config.toml parsed, or exit 2 naming the file and why it does not load."""
+    try:
+        return _config.load()
+    # RecursionError: TOML nested past the parser's recursion limit.
+    except (OSError, ValueError, RecursionError) as e:
+        err.print(f"[red]Failed to load {_quote(str(_config.config_path()))}: {_safe_text(e)}[/]")
+        raise typer.Exit(2) from e
+
+
+def _resolve_providers(  # noqa: PLR0912 —single-purpose validator + merge; splitting hurts readability
     *,
     providers: str | None,
     cash_only: bool,
     awards_only: bool,
     provider_opt: tuple[str, ...],
     dry_run: bool = False,
+    config: dict[str, Any] | None = None,
     # deprecated aliases — forwarded into the new shape:
     legacy_no_pp: bool = False,
     legacy_pp_only: bool = False,
@@ -1539,6 +1550,8 @@ def _resolve_providers(  # noqa: PLR0912, PLR0915 — single-purpose validator +
     Precedence for per-provider options: config.toml < --provider-opt CLI.
     Deprecated --pp-airlines / --pp-cabin map onto the --provider-opt path
     so legacy invocations land in the same downstream shape.
+
+    `config` is config.toml already parsed; None reads the file.
     """
     # Conflict checks across the new surface.
     if cash_only and awards_only:
@@ -1595,11 +1608,8 @@ def _resolve_providers(  # noqa: PLR0912, PLR0915 — single-purpose validator +
     # Build provider_opts: config.toml < --provider-opt CLI. Section names in
     # the config are normalized through the alias map so user-facing spellings
     # (`[providers.sa]`) land at the canonical key the registry expects.
-    try:
-        config = _config.load()
-    except (OSError, ValueError) as e:
-        err.print(f"[red]Failed to load {_quote(str(_config.config_path()))}: {_safe_text(e)}[/]")
-        raise typer.Exit(2) from e
+    if config is None:
+        config = _load_config()
     base_opts: dict[str, dict[str, Any]] = {}
     providers_section: Any = config.get("providers", {})
     if isinstance(providers_section, dict):
@@ -10554,6 +10564,7 @@ def _run_gflight_multi(
     (`_CabinSearches`, led by `sort_by`, default the first cabin) every cabin's
     outbound page, then every cabin's pins, are two fan-outs inside that one
     ladder and one event loop."""
+    from ._gf_browser import second_ctrl_c_exits  # noqa: PLC0415 — patchright off the import path
     from ._gflight_ids import search_escalation, shared_throttle_ladder  # noqa: PLC0415
 
     if gf_mode == TRANSPORT_BROWSER:
@@ -10624,7 +10635,11 @@ def _run_gflight_multi(
             {cab: plan.led(cab, pins, pages[cab]) for cab in cabins if cab in pages}, results
         )
 
-    with shared_throttle_ladder(), search_escalation():
+    # The exit comes first and no `interrupt_guard` goes inside it: a Ctrl-C
+    # reaches the main thread alone, and `anyio.run` waits for every worker,
+    # one parked on the throttle ladder among them. Every cabin here is on http,
+    # so no Chrome is open to close.
+    with second_ctrl_c_exits(), shared_throttle_ladder(), search_escalation():
         try:
             anyio.run(go)
         except (typer.Exit, typer.Abort):
@@ -11993,12 +12008,12 @@ def _resolve_impersonate(flag: str | None) -> str:
     return _config.http_impersonate()
 
 
-def _resolve_no_cache(flag: bool) -> bool:
+def _resolve_no_cache(flag: bool, *, config: dict[str, Any] | None = None) -> bool:
     """The CLI flag is a one-way toggle: passing --no-cache forces True.
-    Without it, env/config decide."""
+    Without it, env/config decide; `config` None reads the file."""
     if flag:
         return True
-    return _config.cache_disabled()
+    return _config.cache_disabled(config=config)
 
 
 def _resolve_gf_transport(mode: str) -> GfTransportMode:
@@ -13863,6 +13878,17 @@ def calendar(
     )
     window = CalendarWindow(start=sd, end=ed, duration_min=dmin, duration_max=dmax)
     search = CalendarSearch(legs=legs, options=opts, window=window)
+    # One parse gives an award calendar its provider options, as `search` reads them,
+    # and its cache setting; made here so a file that does not load stops before any
+    # request, and one that changes after it has no effect on either.
+    config = _load_config() if awards else None
+    sel = (
+        _resolve_providers(
+            providers=None, cash_only=False, awards_only=False, provider_opt=(), config=config
+        )
+        if awards
+        else None
+    )
 
     # Fast layer: the GF grid alone, for a Tier-1 window the search page can ask.
     # Without `--fast` Matrix answers first and in full, and Google's price graph
@@ -13886,6 +13912,7 @@ def calendar(
             rps=rps,
             impersonate=impersonate,
             no_cache=no_cache,
+            config=config,
             max_per_query=max_per_query,
             max_concurrency=max_concurrency,
             matrix_url=matrix_url,
@@ -13900,14 +13927,15 @@ def calendar(
                 depart_times=depart_times,
             ),
         )
-        if awards:
+        if sel is not None:
             _calendar_awards(
                 awards,
+                sel=sel,
                 origins=origins,
                 dests=dests,
                 cabin=_CABIN_TO_PP_NAME[opts.cabin],
                 num_passengers=_seated_pax(opts.pax),
-                no_cache=_resolve_no_cache(no_cache),
+                no_cache=_resolve_no_cache(no_cache, config=config),
             )
         return
     blocker = _grid_branch_blocker(
@@ -13997,6 +14025,7 @@ def calendar(
 def _calendar_awards(
     k: int,
     *,
+    sel: ProviderSelection,
     origins: tuple[str, ...],
     dests: tuple[str, ...],
     cabin: str,
@@ -14038,7 +14067,12 @@ def _calendar_awards(
     ]
     try:
         per_query = award_space(
-            queries, cabin=cabin, num_passengers=num_passengers, no_cache=no_cache
+            queries,
+            cabin=cabin,
+            num_passengers=num_passengers,
+            no_cache=no_cache,
+            airlines=sel.pp_airlines(),
+            seats_sources=sel.seats_sources(),
         )
     except Exception as e:  # noqa: BLE001 - an award failure must not lose the calendar
         _envelope.narrow()
@@ -14096,6 +14130,7 @@ def _calendar_without_fast(
     rps: float | None,
     impersonate: str | None,
     no_cache: bool,
+    config: dict[str, Any] | None,
     max_per_query: int,
     max_concurrency: int,
     matrix_url: bool,
@@ -14112,7 +14147,8 @@ def _calendar_without_fast(
 
     The settings are resolved after the gate, as they always were, and before the
     graph's worker starts: a bad rps setting ends the command, and should do so
-    before Chrome is launched for it."""
+    before Chrome is launched for it. `config` is an award calendar's parse of
+    config.toml, which its cache setting comes from; None reads the file."""
     weave = False
     not_asked: str | None = None
     if gf_mode == TRANSPORT_HTTP:
@@ -14146,7 +14182,7 @@ def _calendar_without_fast(
             _envelope.explain("price_graph", f"not asked: {not_asked}")
     rps_now = _resolve_rps(rps)
     impersonate_now = _resolve_impersonate(impersonate)
-    no_cache_now = _resolve_no_cache(no_cache)
+    no_cache_now = _resolve_no_cache(no_cache, config=config)
     if weave:
         # Progressive weave: dispatch the GF date-grid and the Matrix
         # calendar concurrently, paint the grid first (~1s), then the

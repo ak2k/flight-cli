@@ -16,9 +16,9 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 import anyio
-import structlog
 
 from .._envelope import narrow
+from ..log import get_logger
 from .base import answer_deadline, deadline_reason, exception_reason, record_failure
 from .pointspath.provider import PointsPathProvider
 from .pointspath.provider import is_configured as pp_is_configured
@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from ..pp.client import CashFlightHint
     from .base import AwardFlight, AwardProvider, LegQuery
 
-log: BoundLogger = structlog.get_logger(__name__)  # pyright: ignore[reportAny]
+log: BoundLogger = get_logger(__name__)
 
 # Builds one provider: None when it is not configured, or when building it
 # failed, the failure recorded.
