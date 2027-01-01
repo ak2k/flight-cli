@@ -487,6 +487,29 @@ _search_escalation: contextvars.ContextVar[_Escalation | None] = contextvars.Con
 )
 
 
+# curl takes a timeout in whole milliseconds and reads 0 as no limit, so a shorter
+# one would let the GET hang.
+_SHORTEST_TIMEOUT_S = 0.001
+
+# The `time.monotonic()` after which no page GET of this context is sent, or None
+# where none waits on a limit. A ContextVar so the fan-out workers see it.
+_page_deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "flight_cli_page_deadline", default=None
+)
+
+
+@contextlib.contextmanager
+def page_get_limit(seconds: float) -> Generator[None]:
+    """Let no page GET inside this block run past `seconds` from now.
+    `_get_search_page` shortens its timeout to the time left and, with none
+    left, refuses the GET unsent."""
+    token = _page_deadline.set(time.monotonic() + seconds)
+    try:
+        yield
+    finally:
+        _page_deadline.reset(token)
+
+
 @contextlib.contextmanager
 def search_escalation() -> Generator[None]:
     """Make every GF call inside this block one search: on `auto` the first
@@ -1938,6 +1961,14 @@ def _get_search_page(client: Any, url: str) -> Any:
     pinning at the pin that met the outage rather than spending a ladder on
     each of the ten."""
     client._rate_limiter.acquire()  # pyright: ignore[reportAny]  # fli/curl_cffi untyped
+    timeout = REQUEST_TIMEOUT
+    deadline = _page_deadline.get()
+    if deadline is not None:
+        left = deadline - time.monotonic()
+        if left < _SHORTEST_TIMEOUT_S:
+            # Not a `_RetryableTransportError`: a retry would be refused too.
+            raise GfTransportError("the time allowed for Google's pages ran out")
+        timeout = min(timeout, left)
     try:
         return client._session().get(  # pyright: ignore[reportAny]  # fli/curl_cffi untyped
             url,
@@ -1949,7 +1980,8 @@ def _get_search_page(client: Any, url: str) -> Any:
             # fli's own value, imported rather than copied: it is the one that
             # reads and validates `FLI_TIMEOUT`, and a duplicate here silently
             # ignores whatever the user set. A search page is multi-megabyte.
-            timeout=REQUEST_TIMEOUT,
+            # `page_get_limit` can only shorten it.
+            timeout=timeout,
         )
     except Exception as e:
         if _is_transport_failure(e):
@@ -2767,7 +2799,8 @@ def retry_throttled[T](  # noqa: PLR0912, PLR0915 — one arm per retry policy, 
                 continue
             except GfBackendError:
                 # Every other typed refusal. A call that could not connect never
-                # gets here: its `GfTransportError` is raised by the transport arm above.
+                # gets here: its `GfTransportError` is raised by the transport arm
+                # above. A GET refused at `page_get_limit` does, and no GET follows.
                 if met_network:
                     ladder.refill_network()
                 raise

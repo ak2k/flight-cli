@@ -154,6 +154,13 @@ The request timeout is fli's own `REQUEST_TIMEOUT`, imported rather than copied:
 it is the value that reads and validates `FLI_TIMEOUT`, and a duplicate constant
 here silently ignores whatever the user set.
 
+The search that shows Google beside Matrix also limits Google's half to 90 s
+(`cli._GF_HALF_LIMIT_S`, `page_get_limit`): each page GET gets the smaller of
+`REQUEST_TIMEOUT` and the time left, and a GET with none left is not sent and is
+refused as `GfTransportError`, which is not retried. Ladder sleeps are not cut,
+so the total can pass 90 s by one backoff. Chrome's page loads keep their own
+limits, and every other path keeps `REQUEST_TIMEOUT`.
+
 ## `auto`: a throttle the ladder cannot clear moves the search to Chrome
 
 Under `--gf-transport auto` a search runs rung 1 under the ladder above. The
