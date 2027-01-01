@@ -112,6 +112,32 @@ def test_a_skipped_failed_or_unpriced_line_keeps_the_saved_fare(
     )
 
 
+@pytest.mark.parametrize(
+    ("price", "tail"),
+    [
+        pytest.param(420.0, ", down from USD 450 when last priced", id="down"),
+        pytest.param(500.0, ", up from USD 450 when last priced", id="up"),
+        pytest.param(450.0, ", same as when last priced", id="same"),
+    ],
+)
+def test_a_fare_from_before_a_failed_run_is_not_called_the_last_runs(
+    monkeypatch: pytest.MonkeyPatch, price: float, tail: str
+) -> None:
+    _ = _lines("add", "JFK", "LAX", *_WINDOW)
+    _one_day(monkeypatch, 450.0, "USD")
+    _ = _lines("run")
+
+    def _down(*_a: object, **_kw: object) -> list[object]:
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(cli, "lowest_fare_rows", _down)
+    assert _lines("run") == [f"{_HEAD}: lookup failed, RuntimeError"]
+    monkeypatch.setattr(cli, "lowest_fare_rows", _none)
+    assert _lines("run") == [f"{_HEAD}: no priced date"]
+    _one_day(monkeypatch, price, "USD")
+    assert _lines("run") == [f"{_HEAD}: lowest USD {price:g} on 2026-10-31{tail}"]
+
+
 def test_a_currency_change_adds_nothing_and_the_new_currency_is_then_compared(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -230,6 +256,24 @@ def test_the_help_the_docstrings_and_the_readme_say_run_saves_the_last_fare() ->
     assert "last run" in texts[0]
     assert "`watches-seen.json`" in readme
     assert "`watches-seen.json`" in texts[2]
+
+
+def test_the_help_the_docstrings_and_the_readme_say_the_change_is_since_last_priced() -> None:
+    root = Path(__file__).resolve().parent.parent
+    wide = {"COLUMNS": "200"}
+    grouped = CliRunner().invoke(cli.app, ["watch", "--help"], env=wide).stdout
+    run = CliRunner().invoke(cli.app, ["watch", "run", "--help"], env=wide).stdout
+    assert "names the change since last priced." in " ".join(grouped.split())
+    assert "with the change since last priced." in " ".join(run.split())
+    assert "names the change since each watch was last priced" in " ".join(
+        (_watch.__doc__ or "").split()
+    )
+    assert _watch._Seen.__doc__ == "The lowest fare a watch's line printed when it was last priced."
+    assert (_watch._load_seen.__doc__ or "").startswith("The fare each watch had when last priced.")
+    assert (
+        "adds `, down from` or `, up from` the watch's fare `when last priced`, or "
+        "`, same as when last priced`, when the currency matches"
+    ) in (root / "README.md").read_text()
 
 
 def _summaries(group: click.Group, path: str) -> dict[str, str]:
