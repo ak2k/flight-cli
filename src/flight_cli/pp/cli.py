@@ -1101,6 +1101,29 @@ def _render_matches(
 # ──────────────────────────── render: pp-only ──────────────────────────────
 
 
+def _narrow_between_words(table: Table, *, keep: tuple[int, ...]) -> None:
+    """Rich fits a table wider than the console by narrowing its widest columns,
+    and cuts with `…` a word that no longer fits. Here too the widest columns
+    narrow first, but each stops at its longest word. The padding goes where
+    those words do not fit beside it. On a console too narrow for the words
+    alone, only the `keep` columns stop there and Rich cuts the words of the
+    others."""
+    sizes = [console.measure(Group(column.header, *column.cells)) for column in table.columns]
+    widths = [size.maximum for size in sizes]
+    words = [size.minimum for size in sizes]
+    room = console.width - 3 * len(widths) - 1  # a border and two padding cells a column
+    if sum(words) > room:
+        table.padding = (0, 0)
+        room += 2 * len(widths)
+    fits = sum(words) <= room
+    floors = [word if fits or i in keep else 1 for i, word in enumerate(words)]
+    while sum(widths) > room and widths != floors:
+        _, widest = max((width, i) for i, width in enumerate(widths) if width > floors[i])
+        widths[widest] -= 1
+    for column, width in zip(table.columns, widths, strict=True):
+        column.width = width
+
+
 def _render_pp_only(awards: list[AwardFlight], *, num_passengers: int = 1) -> None:
     """One leg's provider-merged awards as a flat table. Multi-provider
     today is degenerate (PP only); the table just shows `provider | program`
@@ -1161,18 +1184,7 @@ def _render_pp_only(awards: list[AwardFlight], *, num_passengers: int = 1) -> No
             _safe_text(_fmt_tax(r[8], r[9])),
             _safe_text(r[10]),
         )
-    # Rich narrows the widest columns first and cuts their words with `…`, a mark
-    # or a miles figure included, but leaves a fixed width alone. So these two get
-    # the width of their longest word; a `min_width` would push the table past the
-    # console. Where not every column's longest word fits, the padding goes, so no
-    # other column is cut for these. `measure` caps its answer at the console's
-    # width, hence the unbounded one.
-    size = console.measure(t, options=console.options.update_width(10_000))
-    if size.maximum > console.width:
-        for column in t.columns[6:8]:  # cabin, miles
-            column.width = console.measure(Group(column.header, *column.cells)).minimum
-        if size.minimum > console.width:
-            t.padding = (0, 0)
+    _narrow_between_words(t, keep=(6, 7))  # cabin, miles
     console.print(t)
 
 

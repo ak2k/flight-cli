@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -171,8 +172,9 @@ def test_the_awards_only_table_cuts_no_other_column_to_keep_its_marks_whole(
     award = _award("UA1234", basic=True, seats=2, cabin_name="Business", miles=125_000)
     buf = _capture(monkeypatch, 80)
     pp_cli._render_pp_only([award], num_passengers=4)
-    assert [row[1:] for row in _rows(buf.getvalue()).values()] == [
+    assert list(_rows(buf.getvalue()).values()) == [
         [
+            "seats.aero",
             "Aeroplan",
             "UA1234",
             "JFK→LHR",
@@ -201,3 +203,23 @@ def test_the_awards_only_table_prints_the_miles_figure_whole_on_a_narrow_console
         buf = _capture(monkeypatch, width)
         pp_cli._render_pp_only([_award("UA1", cabin_name="Business", miles=1_250_000)])
         assert _rows(buf.getvalue())["UA1"][7] == "1250.0k", width
+
+
+def test_the_awards_only_table_cuts_no_word_on_a_console_that_holds_each_columns_longest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wordy = replace(
+        _award("UA1234/UA5678", seats=1, cabin_name="Premium Economy"),
+        program="Virgin Atlantic Flying Club",
+        funding_banks=["Amex", "Capital One", "Chase"],
+    )
+    # The narrowest console that holds each column's longest word and the borders.
+    for awards, narrowest in ((_awards(), 78), ([*_awards(), wordy], 86)):
+        buf = _capture(monkeypatch)
+        pp_cli._render_pp_only(awards, num_passengers=4)
+        whole = _rows(buf.getvalue())
+        for width in range(narrowest, 200):
+            buf = _capture(monkeypatch, width)
+            pp_cli._render_pp_only(awards, num_passengers=4)
+            assert _rows(buf.getvalue()) == whole, width
+            assert "…" not in buf.getvalue(), width  # a header word
