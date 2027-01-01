@@ -11,9 +11,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
 from conftest import LITERAL_DATES_NOW
-from flight_cli import _envelope
+from flight_cli import _envelope, cli
 from flight_cli.providers import registry
 from flight_cli.providers.base import AwardFlight, CabinAward, LegQuery, record_failure
 from test_calendar_formats import _BODY, _ROUTE, _envelope_of, _run, _serve
@@ -309,3 +310,34 @@ def test_a_config_toml_nested_past_the_recursion_limit_stops_an_award_calendar(
     assert "Failed to load" in result.stderr
     assert result.stdout == ""
     assert (matrix, asked) == ([], [])
+
+
+def test_a_config_toml_broken_while_the_calendar_runs_does_not_stop_the_award_query(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The award query follows config.toml as it was before the calendar was asked."""
+    config = tmp_path / "config.toml"
+    config.write_text('[cache]\nenabled = false\n[providers.sa]\nsources = ["aeroplan"]\n')
+    monkeypatch.setenv("FLIGHT_CLI_CONFIG_DIR", str(tmp_path))
+    _serve(monkeypatch, _BODY)
+    answer = cli.MatrixClient.execute
+
+    async def _execute(*args: Any, **kw: Any) -> Any:
+        config.write_text("[providers.sa\n")
+        return await answer(*args, **kw)
+
+    monkeypatch.setattr(cli.MatrixClient, "execute", _execute)
+    asked: list[tuple[Any, Any]] = []
+
+    async def _gather(legs: list[LegQuery], **kw: Any) -> tuple[list[list[AwardFlight]], list[Any]]:
+        asked.append((kw.get("seats_sources"), kw.get("refresh")))
+        return ([[] for _ in legs], [])
+
+    monkeypatch.setattr(registry, "gather_awards", _gather)
+    monkeypatch.setattr(registry, "has_any_configured", lambda: True)
+    # Not `_run`: its --no-cache leaves the cache setting of config.toml unread.
+    args = (*_ROUTE, "--gf-transport", "http", "--awards", "1", *_ENVELOPE)
+    result = CliRunner().invoke(cli.app, args)
+    assert result.exit_code == 0, repr(result.exception)
+    assert config.read_text() == "[providers.sa\n"
+    assert asked == [(("aeroplan",), True)]

@@ -13861,13 +13861,15 @@ def calendar(
     )
     window = CalendarWindow(start=sd, end=ed, duration_min=dmin, duration_max=dmax)
     search = CalendarSearch(legs=legs, options=opts, window=window)
-    # config.toml's provider options, as `search` reads them, for the award query
-    # alone; read here so a file that does not load stops before any request.
+    # config.toml's provider options, as `search` reads them, and its cache setting,
+    # for the award query alone; read here so a file that does not load stops before
+    # any request, and one that changes while the calendar runs has no effect.
     sel = (
         _resolve_providers(providers=None, cash_only=False, awards_only=False, provider_opt=())
         if awards
         else None
     )
+    awards_no_cache = sel is not None and _resolve_no_cache(no_cache)
 
     # Fast layer: the GF grid alone, for a Tier-1 window the search page can ask.
     # Without `--fast` Matrix answers first and in full, and Google's price graph
@@ -13913,7 +13915,7 @@ def calendar(
                 dests=dests,
                 cabin=_CABIN_TO_PP_NAME[opts.cabin],
                 num_passengers=_seated_pax(opts.pax),
-                no_cache=_resolve_no_cache(no_cache),
+                no_cache=awards_no_cache,
             )
         return
     blocker = _grid_branch_blocker(
