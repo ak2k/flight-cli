@@ -5730,12 +5730,14 @@ def _dry_run_matrix(
     slices: bool,
     output: str,
     rps: float | None,
+    impersonate: str | None,
 ) -> None:
     """`search --dry-run`: print the one-cabin Matrix query without sending it.
 
     Only that route is covered; any other leaves with exit 2 and one line naming
     it, so each later route can add its own. Nothing here opens a client. A given
-    `--rps` is checked as the search checks it; config.toml is not read for one."""
+    `--rps` or `--impersonate` is checked as the search checks it; neither the
+    variable nor config.toml is read for one."""
     unsupported = (
         "--slice (multi-city or open-jaw)"
         if slices and backend != BACKEND_MATRIX
@@ -5762,6 +5764,8 @@ def _dry_run_matrix(
             raise AssertionError(backend)
     if rps is not None:
         _ = _resolve_rps(rps)
+    if impersonate is not None:
+        _ = _resolve_impersonate(impersonate)
     body = to_wire(SpecificDateSearch(legs=legs, options=_matrix_options(opts))).as_json()
     match fmt:
         case "json":
@@ -12019,9 +12023,14 @@ def _resolve_rps(flag: float | None) -> float:
 
 
 def _resolve_impersonate(flag: str | None) -> str:
-    if flag is not None:
-        return flag
-    return _config.http_impersonate()
+    """CLI flag wins; otherwise fall back to env / config / default. A name
+    curl_cffi cannot impersonate exits 2, naming the setting that gave it."""
+    value, source = (flag, "--impersonate") if flag is not None else _config.impersonate_setting()
+    try:
+        return _config.checked_impersonate(value, source)
+    except ValueError as e:
+        err.print(f"[red]Bad impersonate configuration: {_safe_text(e)}[/]", soft_wrap=True)
+        raise typer.Exit(2) from e
 
 
 def _resolve_no_cache(flag: bool, *, config: dict[str, Any] | None = None) -> bool:
@@ -13079,6 +13088,7 @@ def search(  # noqa: PLR0912, PLR0915 — one branch per flag that refuses or re
             slices=bool(slice_specs),
             output=output,
             rps=rps,
+            impersonate=impersonate,
         )
         return
 
