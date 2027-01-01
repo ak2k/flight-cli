@@ -14350,6 +14350,7 @@ def detail(
         )
     sd = _parse_date(start) if start else dep_d
     ed = _parse_date(end) if end else sd + timedelta(days=30)
+    _require_window_order(sd, ed)
     dmin, dmax = _resolve_duration(duration, round_trip=ret_d is not None)
 
     legs = (
