@@ -115,6 +115,7 @@ flight calendar NYC PAR --start 2026-10-20 --end 2026-11-19 -d 5-7
 # column (MIA→CDG) or beside a trip length another pair priced, and as
 # origin/destination in --json. A calendar of one airport pair has no route
 # column; give detail its codes.
+# detail exits 2 on an --end before --start (default: --dep).
 flight detail MIA CDG --dep 2026-06-10 --return 2026-06-16 --duration 5-7 \
     --routing "LH+" --ext "MAXCONNECT 2:00" --depart-times morning
 
@@ -123,8 +124,8 @@ flight airport LON
 flight airport "Dallas/Fort Worth"
 
 # Award overlay (PointsPath, seats.aero) is implicit on BOTH backends once
-# you've logged in (`flight auth pp login`). --cash-only skips it;
-# --awards-only shows only the award table.
+# you've logged in (`flight auth pp login`). --cash-only skips it, so
+# --providers cannot be combined with it; --awards-only shows only the award table.
 flight search JFK LHR --dep 2026-08-15
 ```
 
@@ -141,7 +142,7 @@ Every result-printing command supports:
 - `--verify` (`search`, Google Flights) — after the table, ask Matrix for itinerary `--pick N` as exactly that itinerary (its flights by number, each on its own day and minute, between its airports) and print Matrix's price beside Google's with the fare basis, booking codes and fare rules; or say why Matrix does not price it: those flights only on another itinerary, no fare, or that none of the trips Matrix returned for that route and day names its carrier. For a party, Matrix's price is the party's total, as Google's is, or one passenger's marked per traveler where Matrix states no total. With `--format json` the document is `{"search": [...], "verify": {...}}`, and `--format envelope` carries the same object under `verify`; `verify.matrix.price` and `verify.delta` (Google's price minus Matrix's) are the party's, and `verify.matrix.per_traveler` is one passenger's
 - `--no-separate-tickets` (`search`, Google Flights) — hide the itineraries Google sells as separate tickets, which every search that shows Google rows otherwise adds from Google's Cheapest tab, marked `†` (`‡` for a self transfer, where bags are rechecked between flights) on the Google, merged and multi-cabin tables or `separate_tickets: true`, a round trip as its outbound alone at Google's round-trip total, never priced against Matrix (cross-check reason `separate_tickets`) and skipped, with a reason, by awards, `--sellers`, `--verify` and pinned links; on a multi-city `--slice` search, no one-way tickets are asked for
 - `--format envelope` (`search`, `calendar`) — for agents and scripts: one JSON object with the same keys whichever path answered (`version`, `command`, `backend`, `currency`, `complete`, `notes`, `results`, `awards`, `insight`, `price_history`, `facets`, `price_graph`, `verify`, `cross_check`, `split_ticket`). It is written at exit 0 and 1; exit 2 (a usage or configuration error) writes no document. `complete` is false when the answer is narrower than asked, such as a cabin, a calendar sub-query, a departure date Matrix priced no fare on, an award provider or Google's Cheapest tab lost, and `notes` carries what stderr said. A calendar's result rows carry their `departure` and `return` dates beside `row`. A Google search's `facets` are what Google's filters offer for it (fare, trip-length and layover ranges, airlines, alliances, connecting airports), to choose a carrier, alliance, `--max-price`, `MAXDUR` or `MAXCONNECT` without a second search. A calendar's `price_graph` is Google's estimate per date pair, read under `--gf-transport browser` or `auto`. Schema: [`docs/envelope.schema.json`](docs/envelope.schema.json)
-- `--format csv` (`search`) — for a spreadsheet or a script that reads no JSON: a header row, then one row per itinerary the table lists. Columns: idx (the table's row number), total_price (a plain decimal with no currency code; for a party, the party's total, empty where Matrix states none), currency, num_stops (summed over the slices), total_duration_min (the slices' durations summed), carriers (each code once, in flight order, joined by `;`), flight_numbers (every flight in slice order, joined by `;`), origin and destination (the first slice's), dep_date (the first slice's local departure date, YYYY-MM-DD). The search takes the path `--format json` takes, and no link line or note goes to stdout. Cash fares only: no award provider is asked, and `--awards-only`, several `--cabin` values, `--slice`, `--split`, `--sellers`, `--fare-rules`, `--verify` and `--enrich` are usage errors (exit 2). An answer with no rows writes the header alone; a failed search writes nothing. `calendar` and `detail` refuse it
+- `--format csv` (`search`) — for a spreadsheet or a script that reads no JSON: a header row, then one row per itinerary the table lists. Columns: idx (the table's row number), total_price (a plain decimal with no currency code; for a party, the party's total, empty where Matrix states none), currency, num_stops (summed over the slices), total_duration_min (the slices' durations summed), carriers (each code once, in flight order, joined by `;`), flight_numbers (every flight in slice order, joined by `;`), origin and destination (the first slice's), dep_date (the first slice's local departure date, YYYY-MM-DD). The search takes the path `--format json` takes, and no link line or note goes to stdout. Cash fares only: no award provider is asked, and `--awards-only`, several `--cabin` values, `--slice`, `--split`, `--sellers`, `--fare-rules`, `--verify`, `--enrich` and `--providers` are usage errors (exit 2). An answer with no rows writes the header alone; a failed search writes nothing. `calendar` and `detail` refuse it
 - `--format json` — the answering path's own document: Google Flights rows, Matrix's raw response (a calendar's with `google_price_graph` beside it under `--gf-transport browser` or `auto`), `{cabin: …}` for several cabins, or the award document when awards run. `--json` is a deprecated alias for it
 - `--no-cache` — bypass the on-disk response cache (`~/.cache/flight-cli/`); a cache that cannot be opened is warned about and not used
 - `--dry-run` (`search`) — print the Matrix query a one-cabin Matrix search would send, a round trip's included (backend, endpoint, wire body; `--format json` for one document) and exit without sending it. Google Flights and multi-cabin searches, a `--slice` search without `--backend matrix`, and a `--format` other than `table` or `json`, are refused with exit 2 for now. A `--rps` that is not a usable rate is refused with exit 2, as the search refuses it.
@@ -250,7 +251,7 @@ flight search JFK LHR --dep 2026-08-15 --cash-only
 # award-only listing (skip the cash table render)
 flight search JFK LHR --dep 2026-08-15 --awards-only
 
-# restrict to specific providers
+# restrict to specific providers (--providers cannot be combined with --cash-only)
 flight search JFK LHR --dep 2026-08-15 --providers pp
 
 # limit the cabin set (default: Economy + Business)
@@ -296,7 +297,7 @@ flight auth pp login --tokens-file ~/Downloads/pp_tokens.json
 # {"access_token": "...", "refresh_token": "...", "user": {"email": "..."}}
 ```
 
-Once tokens are saved, refresh is automatic for the lifetime of the refresh-token chain (~indefinite, modulo the rotation race in mode 2).
+Once tokens are saved, refresh is automatic for the lifetime of the refresh-token chain (~indefinite, modulo the rotation race in mode 2). A refresh answered 200 without an access token is an auth failure, and the stored tokens stay as they were.
 
 ### How PointsPath airline selection works
 
