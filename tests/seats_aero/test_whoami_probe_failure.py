@@ -184,7 +184,10 @@ def test_a_key_the_http_client_cannot_send_is_not_quoted(monkeypatch: pytest.Mon
     assert "SEC" not in result.stderr
     assert "RET" not in result.stderr
     assert result.stderr == (
-        "Probe failed: the HTTP client cannot send the request (LocalProtocolError)\n"
+        "No HTTP header can carry the Seats.aero API key: "
+        "it holds a line break, a NUL or a non-ASCII character. "
+        "Replace SEATS_AERO_API_KEY if it is set; "
+        "otherwise run `flight auth seats-aero key <KEY>`.\n"
     )
 
 
