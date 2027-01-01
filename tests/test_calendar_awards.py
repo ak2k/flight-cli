@@ -293,3 +293,19 @@ def test_a_config_toml_that_does_not_load_stops_only_an_award_calendar(
     plain = _run(*calendar, *_ENVELOPE)
     assert plain.exit_code == 0, plain.output
     assert matrix
+
+
+def test_a_config_toml_nested_past_the_recursion_limit_stops_an_award_calendar(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """tomllib raises RecursionError on it, which is neither an OSError nor a ValueError."""
+    (tmp_path / "config.toml").write_text("a=" + "[" * 20_000 + "]" * 20_000)
+    monkeypatch.setenv("FLIGHT_CLI_CONFIG_DIR", str(tmp_path))
+    matrix = _serve(monkeypatch, _BODY)
+    asked = _providers(monkeypatch)
+    calendar = (*_ROUTE, "--gf-transport", "http", "--rps", "10", "--impersonate", "chrome")
+    result = _run(*calendar, "--awards", "1", *_ENVELOPE)
+    assert result.exit_code == 2, repr(result.exception)
+    assert "Failed to load" in result.stderr
+    assert result.stdout == ""
+    assert (matrix, asked) == ([], [])

@@ -1592,7 +1592,8 @@ def _resolve_providers(  # noqa: PLR0912 — single-purpose validator + merge; s
     # (`[providers.sa]`) land at the canonical key the registry expects.
     try:
         config = _config.load()
-    except (OSError, ValueError) as e:
+    # RecursionError: TOML nested past the parser's recursion limit.
+    except (OSError, ValueError, RecursionError) as e:
         err.print(f"[red]Failed to load {_quote(str(_config.config_path()))}: {_safe_text(e)}[/]")
         raise typer.Exit(2) from e
     base_opts: dict[str, dict[str, Any]] = {}
