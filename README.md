@@ -115,6 +115,7 @@ flight calendar NYC PAR --start 2026-10-20 --end 2026-11-19 -d 5-7
 # column (MIA→CDG) or beside a trip length another pair priced, and as
 # origin/destination in --json. A calendar of one airport pair has no route
 # column; give detail its codes.
+# detail exits 2 on an --end before --start (default: --dep).
 flight detail MIA CDG --dep 2026-06-10 --return 2026-06-16 --duration 5-7 \
     --routing "LH+" --ext "MAXCONNECT 2:00" --depart-times morning
 
@@ -134,7 +135,7 @@ still works for one release; --help marks it deprecated.
 Every result-printing command supports:
 
 - `--matrix-url` — print a deep-link that opens the same search in ITA Matrix's web UI
-- `--google-url` — print a structured Google Flights URL (`tfs=` protobuf) that opens directly to the search
+- `--google-url` — print a structured Google Flights URL (`tfs=` protobuf) that opens directly to the search. Each link is printed on one unbroken line at any console width
 - `--pick N` — pin itinerary #N (1-based, as shown in the table) in the `--matrix-url` / `--google-url` deep links instead of the cheapest; `--awards-only` prints no table, so a pick there names no row and the links are unpinned
 - `--currency EUR` — price in that currency on both backends (`search`, `calendar`, `detail`); a non-USD calendar is Matrix's alone, without the USD-only Google Flights price graph
 - `--fare-rules` (`search`) — after the table, print itinerary `--pick N`'s fare basis, booking codes and fare rules (penalties, changes, refunds) from Matrix
@@ -296,7 +297,7 @@ flight auth pp login --tokens-file ~/Downloads/pp_tokens.json
 # {"access_token": "...", "refresh_token": "...", "user": {"email": "..."}}
 ```
 
-Once tokens are saved, refresh is automatic for the lifetime of the refresh-token chain (~indefinite, modulo the rotation race in mode 2).
+Once tokens are saved, refresh is automatic for the lifetime of the refresh-token chain (~indefinite, modulo the rotation race in mode 2). A refresh answered 200 without an access token is an auth failure, and the stored tokens stay as they were.
 
 ### How PointsPath airline selection works
 

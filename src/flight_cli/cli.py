@@ -458,6 +458,20 @@ def _resolve_duration(duration: str, *, round_trip: bool) -> tuple[int, int]:
     return _parse_duration(_DEFAULT_CALENDAR_DURATION)
 
 
+def _window_end(start: date, end: str | None) -> date:
+    """The typed --end, or 30 days after the start."""
+    if end:
+        return _parse_date(end)
+    try:
+        return start + timedelta(days=30)
+    except OverflowError as e:
+        err.print(
+            f"[red]the default --end, 30 days after {_quote(start.isoformat())}, "
+            "is past 9999-12-31; give --end.[/]"
+        )
+        raise typer.Exit(2) from e
+
+
 def _require_window_order(start: date, end: date) -> None:
     """Exit 2 on a window that ends before it starts.
 
@@ -3728,10 +3742,10 @@ def _emit_urls(
         pinned_m = _try_pinned_matrix_url(search, result, idx) if idx is not None else None
         if pinned_m is not None:
             console.print(f"[dim]Matrix ({pinned_label} pinned):[/]")
-            console.print(f"  [link]{_safe_text(pinned_m)}[/]")
+            console.print(f"  [link]{_safe_text(pinned_m)}[/]", soft_wrap=True)
         else:
             console.print("[dim]Matrix deep-link:[/]")
-            console.print(f"  [link]{_safe_text(matrix_deep_link(search))}[/]")
+            console.print(f"  [link]{_safe_text(matrix_deep_link(search))}[/]", soft_wrap=True)
         for note in _matrix_link_caveats(search):
             console.print(f"  [yellow]note: {_safe_text(note)}[/]")
     if google_url:
@@ -3742,12 +3756,14 @@ def _emit_urls(
             pinned = _try_pinned_gflight_url(search, result, idx) if idx is not None else None
             if pinned is not None:
                 console.print(f"[dim]Google Flights ({pinned_label} pinned):[/]")
-                console.print(f"  [link]{_safe_text(pinned)}[/]")
+                console.print(f"  [link]{_safe_text(pinned)}[/]", soft_wrap=True)
                 for note in _pinned_gflight_url_caveats(search):
                     console.print(f"  [yellow]note: {_safe_text(note)}[/]")
             else:
                 console.print("[dim]Google Flights (tfs= structured):[/]")
-                console.print(f"  [link]{_safe_text(google_flights_url(search))}[/]")
+                console.print(
+                    f"  [link]{_safe_text(google_flights_url(search))}[/]", soft_wrap=True
+                )
                 for note in _gflight_url_caveats(search):
                     console.print(f"  [yellow]note: {_safe_text(note)}[/]")
                 # Said, unlike a pin refused for missing data: this refusal is
@@ -4582,7 +4598,7 @@ def _render_open_jaw(
             + ("pinned" if pinned else "tfs= structured")
             + "):[/]"
         )
-        console.print(f"  [link]{_safe_text(url)}[/]")
+        console.print(f"  [link]{_safe_text(url)}[/]", soft_wrap=True)
 
 
 def _open_jaw_object(
@@ -13828,7 +13844,7 @@ def calendar(
     ccy = _resolve_currency(currency)
     origins, dests = _require_airports(origin, destination)
     sd = _parse_date(start)
-    ed = _parse_date(end) if end else sd + timedelta(days=30)
+    ed = _window_end(sd, end)
     _require_window_order(sd, ed)
     if one_way:
         _refuse_return_only_flags(
@@ -14411,7 +14427,8 @@ def detail(
             remedy="add --return",
         )
     sd = _parse_date(start) if start else dep_d
-    ed = _parse_date(end) if end else sd + timedelta(days=30)
+    ed = _window_end(sd, end)
+    _require_window_order(sd, ed)
     dmin, dmax = _resolve_duration(duration, round_trip=ret_d is not None)
 
     legs = (
@@ -14726,7 +14743,7 @@ def seatmap(
         str | None,
         typer.Option(
             "--carrier",
-            help="Carrier IATA. Inferred from flight# if it starts with letters.",
+            help="Carrier IATA. Inferred from the code at the front of the flight number.",
         ),
     ] = None,
     fetch: Annotated[
@@ -14748,11 +14765,12 @@ def seatmap(
 
     flight = flight.upper()
     if carrier is None:
-        prefix = "".join(c for c in flight[:3] if c.isalpha())
-        if not prefix:
+        # An IATA code can hold a digit (B6, F9, 3U), so keeping the letters misreads it.
+        prefix = re.match(r"[A-Z]{2,3}|[A-Z][0-9]|[0-9][A-Z]", flight)
+        if prefix is None:
             err.print("[red]Cannot infer carrier from flight number — pass --carrier IATA.[/]")
             raise typer.Exit(2)
-        carrier = prefix
+        carrier = prefix.group()
 
     parsed = _parse_date(date)
     api_url = seatmap_api_url(
@@ -14767,7 +14785,7 @@ def seatmap(
         # Escaped, not bare: this URL is printed to be copied, and rich would
         # read a bracketed segment as markup and drop it from what the user
         # pastes — a wrong URL is worse than a loud failure.
-        console.print(_safe_text(api_url))
+        console.print(_safe_text(api_url), soft_wrap=True)
         return
     try:
         url = fetch_seatmap_url(
@@ -14780,13 +14798,13 @@ def seatmap(
         )
     except Exception as e:
         err.print(f"[red]Seatmap lookup failed:[/] {_safe_text(e)}")
-        console.print(f"[dim]API URL:[/] {_safe_text(api_url)}")
+        console.print(f"[dim]API URL:[/] {_safe_text(api_url)}", soft_wrap=True)
         raise typer.Exit(1) from e
     if url is None:
         err.print("[yellow]No seatmap on file for this flight/aircraft.[/]")
-        console.print(f"[dim]API URL:[/] {_safe_text(api_url)}")
+        console.print(f"[dim]API URL:[/] {_safe_text(api_url)}", soft_wrap=True)
         raise typer.Exit(1)
-    console.print(_safe_text(url))
+    console.print(_safe_text(url), soft_wrap=True)
 
 
 @app.command()
