@@ -10,13 +10,16 @@ Covers:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from datetime import date, timedelta
+from typing import TYPE_CHECKING, Any
 
 import pytest
 import typer
+from typer.testing import CliRunner
 
-from flight_cli import _config
+from flight_cli import _config, cli
 from flight_cli.cli import _resolve_providers
+from flight_cli.models import SearchResult
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -71,6 +74,35 @@ def test_cash_only_and_awards_only_conflict(_config_dir: Path) -> None:
             awards_only=True,
             provider_opt=(),
         )
+
+
+def test_a_named_provider_is_refused_where_no_provider_is_asked(
+    _config_dir: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """`--providers` picks which award providers are asked, so a search that asks
+    none refuses it rather than dropping it."""
+    requests: list[object] = []
+
+    def _run(*_a: Any, **_kw: Any) -> SearchResult:
+        requests.append(_a)
+        return SearchResult.from_api({"solutionList": {"solutions": []}, "solutionCount": 0})
+
+    monkeypatch.setattr(cli, "_run", _run)
+    dep = (date.today() + timedelta(days=45)).isoformat()
+    argv = ["search", "JFK", "LAX", "--dep", dep, "--backend", "matrix"]
+    for flags, named in (
+        (["--cash-only"], "--cash-only"),
+        (["--format", "csv"], "--format csv"),
+        (["--format", "csv", "--cash-only"], "--format csv"),
+        (["--dry-run", "--cash-only"], "--cash-only"),
+    ):
+        result = CliRunner().invoke(cli.app, [*argv, "--providers", "seats-aero", *flags])
+        assert result.exit_code == 2, (flags, result.output)
+        assert result.stdout == "", flags
+        said = " ".join(result.stderr.split())
+        assert named in said, (flags, said)
+        assert "--providers" in said, (flags, said)
+    assert requests == []
 
 
 def test_legacy_no_pp_forwards_to_cash_only(_config_dir: Path) -> None:
