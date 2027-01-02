@@ -10,16 +10,30 @@ in the other it comes before `ds:4`.
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import gzip
+import http.server
 import json
+import os
+import pathlib
 import re
 import socket
+import subprocess
+import sys
 import threading
 import time
-from typing import TYPE_CHECKING, Any, override
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast, override
 
 import pytest
+from curl_cffi import Curl, CurlECode, CurlError, CurlOpt
+from curl_cffi.requests import Session
+from curl_cffi.requests import exceptions as curl_exc
+from fli.search.client import (  # pyright: ignore[reportMissingTypeStubs]
+    DEFAULT_TIMEOUT as REQUEST_TIMEOUT,
+)
+from rich.console import Console
 from typer.testing import CliRunner
 
 from conftest import GFLIGHT_PAGE_DIR, _ds1, _page
@@ -32,6 +46,7 @@ from flight_cli._gf_errors import (
     GfResultsWithheldError,
     GfSearchServerError,
     GfThrottledError,
+    GfTransportError,
 )
 from flight_cli.models import SearchResult
 from test_gf_full_board import _DEP, _RET, _SEARCH, _URL, _no_matrix, _one_way_filters
@@ -47,8 +62,7 @@ from test_gf_rung_parity import (
 )
 
 if TYPE_CHECKING:
-    import pathlib
-    from collections.abc import Callable
+    from collections.abc import Callable, Generator
 
     from click.testing import Result
 
@@ -617,3 +631,237 @@ def test_the_default_search_names_the_page_without_results_beside_matrix(
         result.stdout
     )
     assert "page shape" not in result.output
+
+
+@pytest.fixture(autouse=True)
+def _fixed_timeout_and_width(monkeypatch: pytest.MonkeyPatch) -> None:  # pyright: ignore[reportUnusedFunction] - autouse pytest fixture
+    """A 90 s limit shows on the clock only beside GETs of a known length, and an
+    inherited `FLI_TIMEOUT` would change theirs. The consoles are rebuilt because
+    Rich keeps the `COLUMNS` it finds when it builds one, and wraps to it."""
+    monkeypatch.setattr(gfid, "REQUEST_TIMEOUT", REQUEST_TIMEOUT)
+    monkeypatch.setattr(cli, "console", Console(emoji=False, width=250))
+    monkeypatch.setattr(cli, "err", Console(stderr=True, emoji=False, width=250))
+
+
+def test_a_google_that_never_answers_holds_the_merged_table_ninety_seconds(
+    gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every GET hangs until its own timeout; Matrix has answered."""
+    clock = _Clock()
+
+    class _Hung:
+        def get(self, _url: str, *, timeout: float, **_kw: object) -> object:
+            clock.now += timeout
+            raise curl_exc.Timeout("no byte received")
+
+    fake = gf_session("")
+    monkeypatch.setattr(fake, "_session", _Hung)
+    monkeypatch.setattr(gfid, "time", clock)
+
+    async def matrix_into(state: dict[str, Any], *_args: object) -> None:
+        state["matrix"] = SearchResult.from_api(json.loads(_MATRIX.read_text()))
+
+    monkeypatch.setattr(cli, "_matrix_into", matrix_into)
+    argv = [*_SEARCH, "JFK", "LHR", "--dep", _DEP.isoformat(), "--gf-transport", "http"]
+    result = CliRunner().invoke(cli.app, argv, env={"COLUMNS": "250"})
+    assert result.exit_code == 0, result.output
+    assert "Google Flights was unreachable" in result.stdout
+    assert "showing Matrix only" in result.stdout
+    assert 60 < clock.now <= 100
+
+
+def test_a_page_get_past_its_limit_is_not_sent_and_the_limit_ends_with_its_block(
+    gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = _Clock()
+    timeouts: list[float] = []
+
+    class _Session:
+        def get(self, _url: str, *, timeout: float, **_kw: object) -> object:
+            timeouts.append(timeout)
+            return None
+
+    client = gf_session("")
+    monkeypatch.setattr(client, "_session", _Session)
+    monkeypatch.setattr(gfid, "time", clock)
+
+    assert "page_get_limit" in vars(gfid)
+    with vars(gfid)["page_get_limit"](20.0):
+        gfid._get_search_page(client, _URL)
+        clock.now = 19.9995
+        with pytest.raises(GfTransportError) as refused:
+            gfid._get_search_page(client, _URL)
+    gfid._get_search_page(client, _URL)
+
+    assert type(refused.value) is GfTransportError
+    assert timeouts == [20.0, REQUEST_TIMEOUT]
+
+
+@pytest.mark.parametrize(
+    ("flags", "limited"), [((), True), (("--fast",), False), (("--format", "json"), False)]
+)
+def test_a_backend_gflight_search_has_the_limit_only_beside_matrix(
+    flags: tuple[str, ...],
+    limited: bool,
+    gf_session: Callable[..., Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The `--backend gflight` searches the README tells apart. Every GET hangs."""
+    clock = _Clock()
+
+    def hang(_url: str, *, timeout: float, **_kw: object) -> object:
+        clock.now += timeout
+        raise curl_exc.Timeout("no byte received")
+
+    async def matrix_into(state: dict[str, Any], *_args: object) -> None:
+        state["matrix"] = SearchResult.from_api(json.loads(_MATRIX.read_text()))
+
+    monkeypatch.setattr(gf_session(""), "_session", lambda: SimpleNamespace(get=hang))
+    monkeypatch.setattr(gfid, "time", clock)
+    monkeypatch.setattr(cli, "_matrix_into", matrix_into)
+    argv = [*_SEARCH, "JFK", "LHR", "--dep", _DEP.isoformat(), "--gf-transport", "http"]
+    result = CliRunner().invoke(cli.app, [*argv, "--backend", "gflight", *flags])
+    assert ("showing Matrix only" in result.stdout) is limited, result.output
+    assert (60 < clock.now <= 100) if limited else (clock.now >= 3 * REQUEST_TIMEOUT)
+
+
+def test_a_page_get_whose_session_lookup_outlasts_the_limit_is_not_sent(
+    gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A thread's first lookup builds its session, which takes time of its own."""
+    clock = _Clock()
+    sent: list[float] = []
+
+    def get(_url: str, *, timeout: float, **_kw: object) -> None:
+        sent.append(timeout)
+
+    def session() -> SimpleNamespace:
+        clock.now += 0.005
+        return SimpleNamespace(get=get)
+
+    client = gf_session("")
+    monkeypatch.setattr(client, "_session", session)
+    monkeypatch.setattr(gfid, "time", clock)
+    with gfid.page_get_limit(0.002), contextlib.suppress(GfTransportError):
+        gfid._get_search_page(client, _URL)
+    assert sent == []
+
+
+def test_a_request_timeout_curl_reads_as_no_limit_sends_no_page_get_under_the_limit(
+    gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """fli accepts `FLI_TIMEOUT=0.0005`, which curl gets as 0 ms: no limit."""
+    sent: list[float] = []
+
+    def get(_url: str, *, timeout: float, **_kw: object) -> None:
+        sent.append(timeout)
+
+    client = gf_session("")
+    monkeypatch.setattr(client, "_session", lambda: SimpleNamespace(get=get))
+    monkeypatch.setattr(gfid, "REQUEST_TIMEOUT", 0.0005)
+    with gfid.page_get_limit(20.0), contextlib.suppress(GfTransportError):
+        gfid._get_search_page(client, _URL)
+    assert sent == []
+
+
+@pytest.fixture
+def slow_build(
+    gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> Generator[tuple[Any, list[int]]]:
+    """fli's client on a real curl_cffi session that takes 0.5 s to build each
+    request, and every timeout in milliseconds that session gives curl."""
+    clock = _Clock()
+    given_ms: list[int] = []
+    impersonate, setopt = Curl.impersonate, Curl.setopt
+
+    def slow(curl: Curl, *args: Any, **kwargs: Any) -> int:
+        clock.now += 0.5
+        return impersonate(curl, *args, **kwargs)
+
+    def recorded(curl: Curl, option: CurlOpt, value: Any) -> int:
+        if option == CurlOpt.TIMEOUT_MS:
+            given_ms.append(value)
+        return setopt(curl, option, value)
+
+    client = gf_session("")
+    monkeypatch.setattr(gfid, "time", clock)
+    monkeypatch.setattr(Curl, "impersonate", slow)
+    monkeypatch.setattr(Curl, "setopt", recorded)
+    with cast("Any", Session()) as session:
+        monkeypatch.setattr(client, "_session", lambda: session)
+        yield client, given_ms
+
+
+def test_a_page_get_built_past_the_limit_is_not_sent_and_leaves_nothing_for_the_next(
+    slow_build: tuple[Any, list[int]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _ = slow_build
+    agents: list[list[str]] = []
+
+    class _Page(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            agents.append(self.headers.get_all("User-Agent", []))
+            self.send_response(204)
+            self.end_headers()
+
+        @override
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    for name in ("http_proxy", "all_proxy", "HTTP_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Page) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_address[1]}/"
+        with gfid.page_get_limit(0.25), contextlib.suppress(GfTransportError):
+            gfid._get_search_page(client, url)
+        sent_late = len(agents)
+        gfid._get_search_page(client, url)
+        server.shutdown()
+    assert sent_late == 0
+    assert agents == [[gfid._SEARCH_PAGE_UA]]
+
+
+def test_curl_gets_the_time_left_once_the_page_get_is_built(
+    slow_build: tuple[Any, list[int]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, given_ms = slow_build
+    started_with: list[int] = []
+
+    def perform(_curl: Curl) -> None:
+        started_with.append(given_ms[-1])
+        raise CurlError("no byte received", CurlECode.OPERATION_TIMEDOUT)
+
+    monkeypatch.setattr(Curl, "perform", perform)
+    with gfid.page_get_limit(20.0), contextlib.suppress(GfTransportError):
+        gfid._get_search_page(client, "http://127.0.0.1:9/")
+    with contextlib.suppress(GfTransportError):
+        gfid._get_search_page(client, "http://127.0.0.1:9/")
+    assert started_with == [19_500, int(REQUEST_TIMEOUT * 1000)]
+
+
+def test_the_limit_tests_hold_whatever_fli_timeout_the_run_inherits(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """fli reads `FLI_TIMEOUT` at import, so only a new process sees another one."""
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k no_such_test")
+    limit_tests = [
+        test_a_google_that_never_answers_holds_the_merged_table_ninety_seconds,
+        test_a_page_get_past_its_limit_is_not_sent_and_the_limit_ends_with_its_block,
+        test_a_backend_gflight_search_has_the_limit_only_beside_matrix,
+    ]
+    # The outer run's own pytest options would reselect the tests named here.
+    inherited = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
+    done = subprocess.run(  # noqa: S603 — this interpreter, on tests of this file
+        [
+            *(sys.executable, "-m", "pytest", "-p", "no:cacheprovider", f"--basetemp={tmp_path}/t"),
+            *(f"{__file__}::{test.__name__}" for test in limit_tests),
+        ],
+        cwd=pathlib.Path(__file__).parents[1],
+        env={**inherited, "FLI_TIMEOUT": "5", "COLUMNS": "45"},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout
