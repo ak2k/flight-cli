@@ -18,9 +18,11 @@ from typer.testing import CliRunner
 from flight_cli import _config, cli
 from flight_cli import _gflight_ids as gfid
 from flight_cli.cli import (
+    MatrixClient,
     _resolve_impersonate,
     _resolve_no_cache,
     _resolve_rps,
+    app,
 )
 from flight_cli.domain import Cabin
 from test_gf_full_board import _boards_per_cabin, _matrix_multi, _multi_cabin, _partial
@@ -229,3 +231,53 @@ def test_no_cache_config_disabled(_config_dir: Path) -> None:
 def test_no_cache_config_enabled(_config_dir: Path) -> None:
     (_config_dir / "config.toml").write_text("[cache]\nenabled = true\n")
     assert _resolve_no_cache(False) is False
+
+
+def test_a_config_toml_that_does_not_load_exits_2_whichever_setting_reads_it(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """Each unloadable file, with each of rps, impersonate and the cache setting as the
+    first to read it: a flag settles the ones before it."""
+    for name in (_config.RPS_ENV, _config.IMPERSONATE_ENV, _config.NO_CACHE_ENV):
+        monkeypatch.delenv(name, raising=False)
+    # A relative config dir keeps the path short enough that the line prints all of it.
+    monkeypatch.chdir(tmp_path)
+    sent: list[object] = []
+
+    async def _execute(*args: object, **_: object) -> None:
+        sent.append(args)
+
+    monkeypatch.setattr(MatrixClient, "execute", _execute)
+    calendar = ("calendar", "JFK", "LHR", "--start", "2030-06-01", "--end", "2030-06-30")
+    readers: dict[str, tuple[str, ...]] = {
+        "rps": (),
+        "impersonate": ("--rps", "10"),
+        "cache": ("--rps", "10", "--impersonate", "chrome"),
+    }
+    broken = {"syntax": "[providers.pp\n", "nested": "a=" + "[" * 20_000 + "]" * 20_000}
+    found: dict[tuple[str, str], tuple[int, bool, int, str]] = {}
+    kinds = ("syntax", "nested", "directory", "unsearchable")
+    for kind in kinds:
+        config = tmp_path / kind / "config.toml"
+        config.parent.mkdir()
+        if kind in broken:
+            config.write_text(broken[kind])
+        elif kind == "directory":
+            config.mkdir()
+        else:
+            # The look for the file fails, before any open.
+            config.parent.chmod(0)
+        monkeypatch.setenv(_config.CONFIG_DIR_ENV, kind)
+        for first, flags in readers.items():
+            result = CliRunner().invoke(app, (*calendar, "--gf-transport", "http", *flags))
+            # The console wraps a long path, so compare with the whitespace removed.
+            line = "".join(result.stderr.split())
+            found[kind, first] = (
+                result.exit_code,
+                line.startswith("Failedtoload"),
+                line.count("config.toml"),
+                result.stdout,
+            )
+    (tmp_path / "unsearchable").chmod(0o700)
+    assert found == {(kind, first): (2, True, 1, "") for kind in kinds for first in readers}
+    assert sent == []

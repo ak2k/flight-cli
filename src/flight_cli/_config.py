@@ -35,16 +35,26 @@ def config_path() -> Path:
     return DEFAULT_CONFIG_PATH
 
 
+class ConfigLoadError(ValueError):
+    """config.toml cannot be read or parsed. The text says why and leaves out the
+    path, which whoever reports it prints."""
+
+
 def load() -> dict[str, Any]:
     """Read config.toml, return parsed dict. Missing file → {}.
 
-    Parse errors raise — silent fallback would hide typos that defeat the
-    user's intent."""
+    A file that cannot be read or parsed raises ConfigLoadError — silent
+    fallback would hide typos that defeat the user's intent."""
     path = config_path()
-    if not path.exists():
-        return {}
-    with path.open("rb") as f:
-        return tomllib.load(f)
+    try:
+        if not path.exists():
+            return {}
+        with path.open("rb") as f:
+            return tomllib.load(f)
+    # RecursionError: TOML nested past the parser's recursion limit.
+    except (OSError, ValueError, RecursionError) as e:
+        why = e.strerror if isinstance(e, OSError) and e.strerror else str(e)
+        raise ConfigLoadError(why) from e
 
 
 def provider_options(name: str, *, config: dict[str, Any] | None = None) -> dict[str, Any]:
