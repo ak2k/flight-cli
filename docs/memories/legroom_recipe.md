@@ -189,6 +189,8 @@ exposes the resolution flow. `--no-fetch` skips the HTTP and just prints
 the travelarrow URL.
 Without `--carrier`, the carrier is the code at the front of the flight
 number (`AA100`, `B6123`, `3U8888`), and a bare number is refused.
+Spaces in the flight number argument are dropped first, so `AA 100` is read as
+`AA100`.
 
 ## What we DON'T parse
 
