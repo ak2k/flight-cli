@@ -167,6 +167,31 @@ def checked_rps(value: Any, source: str) -> float:
     return rps
 
 
+def checked_impersonate(value: str, source: str) -> str:
+    """`value` as a browser name curl_cffi can impersonate, or a ValueError naming
+    `source`. libcurl is asked as each request asks it, which sends nothing. An
+    empty value impersonates no browser and passes."""
+    if not value:
+        return value
+    from curl_cffi import Curl  # noqa: PLC0415 — only this check needs curl_cffi
+    from curl_cffi.requests.impersonate import (  # noqa: PLC0415 — as above
+        normalize_browser_type,  # pyright: ignore[reportUnknownVariableType] # untyped parameter
+    )
+
+    curl = Curl()
+    try:
+        # libcurl refuses an alias such as `chrome`, which curl_cffi expands first.
+        name = cast("str", normalize_browser_type(value))
+        # Undecodable bytes arrive as surrogates, which `impersonate` cannot encode.
+        known = value.isascii() and curl.impersonate(name) == 0
+    finally:
+        curl.close()
+    if not known:
+        msg = f"{source}={value!r} is not a browser curl_cffi can impersonate"
+        raise ValueError(msg)
+    return value
+
+
 def http_rps(*, config: dict[str, Any] | None = None) -> float:
     """Resolve requests-per-second: env > config > default. Bad inputs surface
     a clear error rather than silent fallback to default."""
@@ -181,19 +206,24 @@ def http_rps(*, config: dict[str, Any] | None = None) -> float:
     return DEFAULT_RPS
 
 
-def http_impersonate(*, config: dict[str, Any] | None = None) -> str:
-    """Resolve curl_cffi impersonation profile: env > config > default."""
+def impersonate_setting(*, config: dict[str, Any] | None = None) -> tuple[str, str]:
+    """The curl_cffi profile, env > config > default, and the setting that gave it."""
     env = os.environ.get(IMPERSONATE_ENV)
     if env:
-        return env
+        return env, IMPERSONATE_ENV
     cfg = config if config is not None else load()
     http_any: Any = cfg.get("http", {})
     if isinstance(http_any, dict):
         http_dict = cast("dict[str, Any]", http_any)
         v: Any = http_dict.get("impersonate")
         if isinstance(v, str) and v:
-            return v
-    return DEFAULT_IMPERSONATE
+            return v, "[http].impersonate"
+    return DEFAULT_IMPERSONATE, "the default"
+
+
+def http_impersonate(*, config: dict[str, Any] | None = None) -> str:
+    """Resolve curl_cffi impersonation profile, unchecked: `flight doctor` reports it."""
+    return impersonate_setting(config=config)[0]
 
 
 def cache_disabled(*, config: dict[str, Any] | None = None) -> bool:
