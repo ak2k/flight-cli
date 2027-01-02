@@ -33,6 +33,7 @@ from curl_cffi.requests import exceptions as curl_exc
 from fli.search.client import (  # pyright: ignore[reportMissingTypeStubs]
     DEFAULT_TIMEOUT as REQUEST_TIMEOUT,
 )
+from rich.console import Console
 from typer.testing import CliRunner
 
 from conftest import GFLIGHT_PAGE_DIR, _ds1, _page
@@ -633,10 +634,13 @@ def test_the_default_search_names_the_page_without_results_beside_matrix(
 
 
 @pytest.fixture(autouse=True)
-def _flis_default_timeout(monkeypatch: pytest.MonkeyPatch) -> None:  # pyright: ignore[reportUnusedFunction] - autouse pytest fixture
+def _fixed_timeout_and_width(monkeypatch: pytest.MonkeyPatch) -> None:  # pyright: ignore[reportUnusedFunction] - autouse pytest fixture
     """A 90 s limit shows on the clock only beside GETs of a known length, and an
-    inherited `FLI_TIMEOUT` would change theirs."""
+    inherited `FLI_TIMEOUT` would change theirs. The consoles are rebuilt because
+    Rich keeps the `COLUMNS` it finds when it builds one, and wraps to it."""
     monkeypatch.setattr(gfid, "REQUEST_TIMEOUT", REQUEST_TIMEOUT)
+    monkeypatch.setattr(cli, "console", Console(emoji=False, width=250))
+    monkeypatch.setattr(cli, "err", Console(stderr=True, emoji=False, width=250))
 
 
 def test_a_google_that_never_answers_holds_the_merged_table_ninety_seconds(
@@ -849,7 +853,7 @@ def test_the_limit_tests_hold_whatever_fli_timeout_the_run_inherits(tmp_path: pa
             *(f"{__file__}::{test.__name__}" for test in limit_tests),
         ],
         cwd=pathlib.Path(__file__).parents[1],
-        env={**os.environ, "FLI_TIMEOUT": "5"},
+        env={**os.environ, "FLI_TIMEOUT": "5", "COLUMNS": "45"},
         capture_output=True,
         text=True,
         check=False,
