@@ -14812,7 +14812,8 @@ def seatmap(
     """
     from .seatmap import fetch_seatmap_url, seatmap_api_url  # noqa: PLC0415
 
-    flight = flight.upper()
+    # "AA 100" is how a boarding pass prints it; neither the carrier nor the URL takes a space.
+    flight = "".join(flight.split()).upper()
     if carrier is None:
         # An IATA code can hold a digit (B6, F9, 3U), so keeping the letters misreads it.
         prefix = re.match(r"[A-Z]{2,3}|[A-Z][0-9]|[0-9][A-Z]", flight)
