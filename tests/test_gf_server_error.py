@@ -840,22 +840,28 @@ def test_curl_gets_the_time_left_once_the_page_get_is_built(
     assert started_with == [19_500, int(REQUEST_TIMEOUT * 1000)]
 
 
-def test_the_limit_tests_hold_whatever_fli_timeout_the_run_inherits(tmp_path: pathlib.Path) -> None:
+def test_the_limit_tests_hold_whatever_fli_timeout_the_run_inherits(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """fli reads `FLI_TIMEOUT` at import, so only a new process sees another one."""
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k no_such_test")
     limit_tests = [
         test_a_google_that_never_answers_holds_the_merged_table_ninety_seconds,
         test_a_page_get_past_its_limit_is_not_sent_and_the_limit_ends_with_its_block,
         test_a_backend_gflight_search_has_the_limit_only_beside_matrix,
     ]
+    # The outer run's own pytest options would reselect the tests named here.
+    inherited = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
     done = subprocess.run(  # noqa: S603 — this interpreter, on tests of this file
         [
             *(sys.executable, "-m", "pytest", "-p", "no:cacheprovider", f"--basetemp={tmp_path}/t"),
             *(f"{__file__}::{test.__name__}" for test in limit_tests),
         ],
         cwd=pathlib.Path(__file__).parents[1],
-        env={**os.environ, "FLI_TIMEOUT": "5", "COLUMNS": "45"},
+        env={**inherited, "FLI_TIMEOUT": "5", "COLUMNS": "45"},
         capture_output=True,
         text=True,
+        timeout=120,
         check=False,
     )
     assert done.returncode == 0, done.stdout
