@@ -278,20 +278,27 @@ def watch_list() -> None:
         typer.echo("No watches saved.")
 
 
+def _window(w: Watch) -> tuple[date, date] | str:
+    """The dates `w` is priced over, or why it is skipped."""
+    if w.award:
+        return "award watches are not polled yet"
+    if w.dep_from is None or w.dep_to is None:
+        return "a watch with no dates is not polled yet"
+    return w.dep_from, w.dep_to
+
+
 def _poll(w: Watch, last: _Seen | None) -> tuple[str, _Seen | None]:
     """One line for `w`: its lowest priced date now, against its ceiling and the fare
     `last` saw, and that fare to save (none for a skipped, failed or unpriced line)."""
     from .cli import lowest_fare_rows  # noqa: PLC0415 - cli imports this module
 
     head = f"{w.id}  {w.describe()}"
-    if w.award:
-        return f"{head}: skipped, award watches are not polled yet", None
-    if w.dep_from is None or w.dep_to is None:
-        return f"{head}: skipped, a watch with no dates is not polled yet", None
+    window = _window(w)
+    if isinstance(window, str):
+        return f"{head}: skipped, {window}", None
+    start, end = window
     try:
-        rows = lowest_fare_rows(
-            w.origin, w.destination, start=w.dep_from, end=w.dep_to, cabin=w.cabin
-        )
+        rows = lowest_fare_rows(w.origin, w.destination, start=start, end=end, cabin=w.cabin)
     except Exception as e:  # noqa: BLE001 - one watch's failure must not hide the others
         return f"{head}: lookup failed, {type(e).__name__}", None
     priced = [
@@ -329,6 +336,16 @@ def watch_run() -> None:
     stored = _load()
     seen = _load_seen() if stored else {}
     fares: dict[str, _Seen] = {}
+    if any(not isinstance(_window(w), str) for w in stored):
+        # A setting every lookup reads fails here once, with exit 2: inside `_poll`
+        # its exit would read as one failed lookup per watch.
+        from .cli import (  # noqa: PLC0415 - cli imports this module
+            _resolve_impersonate,  # pyright: ignore[reportPrivateUsage] - the lookup's own resolver
+            _resolve_rps,  # pyright: ignore[reportPrivateUsage] - the lookup's own resolver
+        )
+
+        _resolve_rps(None)
+        _resolve_impersonate(None)
     for w in stored:
         line, fare = _poll(w, seen.get(str(w.id)))
         typer.echo(line.translate(_ONE_LINE))

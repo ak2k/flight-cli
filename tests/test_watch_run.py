@@ -262,3 +262,50 @@ def test_the_below_help_and_the_readme_say_the_ceiling_is_in_usd() -> None:
     readme = (Path(__file__).resolve().parent.parent / "README.md").read_text()
     assert "a `--below` ceiling in USD" in readme
     assert "(a fare in another currency gets no verdict)" in readme
+
+
+@pytest.mark.parametrize("fault", ["config", "rate", "profile"])
+def test_a_setting_no_watch_can_use_ends_the_run_before_the_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    asked: list[object] = []
+
+    def _rows(*a: object, **_kw: object) -> list[CalendarRow]:
+        cli._resolve_rps(None)
+        asked.append(a)
+        return []
+
+    monkeypatch.setattr(cli, "lowest_fare_rows", _rows)
+    for destination in ("LAX", "SFO"):
+        assert _watch_cmd("add", "JFK", destination, *_WINDOW).exit_code == 0
+    if fault == "config":
+        (tmp_path / "config.toml").write_text("[providers.pp\n")
+        named = "Failedtoload"
+    elif fault == "rate":
+        monkeypatch.setenv("FLIGHT_RPS", "fast")
+        named = "Badrpsconfiguration"
+    else:
+        # The rate comes from the environment, so only the profile needs the file.
+        monkeypatch.setenv("FLIGHT_RPS", "6")
+        (tmp_path / "config.toml").write_text("[providers.pp\n")
+        named = "Failedtoload"
+    ran = _watch_cmd("run")
+    # The console wraps a long path, so compare with the whitespace removed.
+    told = "".join(ran.stderr.split())
+    assert (ran.exit_code, told.count(named), ran.stdout, asked) == (2, 1, "", [])
+
+
+def test_the_readme_says_a_setting_run_cannot_resolve_stops_it() -> None:
+    readme = (Path(__file__).resolve().parent.parent / "README.md").read_text()
+    assert (
+        "A bad rps, or a `config.toml` that `run` needs and cannot load, "
+        "stops it with exit 2 before any watch line."
+    ) in readme
+
+
+def test_a_run_that_polls_no_watch_reads_no_setting(tmp_path: Path) -> None:
+    assert _watch_cmd("add", "JFK", "LAX").exit_code == 0
+    assert _watch_cmd("add", "JFK", "LHR", *_WINDOW, "--award").exit_code == 0
+    (tmp_path / "config.toml").write_text("[providers.pp\n")
+    ran = _watch_cmd("run")
+    assert (ran.exit_code, ran.stdout.count("skipped"), ran.stderr) == (0, 2, "")

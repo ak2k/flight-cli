@@ -5741,12 +5741,14 @@ def _dry_run_matrix(
     slices: bool,
     output: str,
     rps: float | None,
+    impersonate: str | None,
 ) -> None:
     """`search --dry-run`: print the one-cabin Matrix query without sending it.
 
     Only that route is covered; any other leaves with exit 2 and one line naming
     it, so each later route can add its own. Nothing here opens a client. A given
-    `--rps` is checked as the search checks it; config.toml is not read for one."""
+    `--rps` or `--impersonate` is checked as the search checks it; neither the
+    variable nor config.toml is read for one."""
     unsupported = (
         "--slice (multi-city or open-jaw)"
         if slices and backend != BACKEND_MATRIX
@@ -5773,6 +5775,8 @@ def _dry_run_matrix(
             raise AssertionError(backend)
     if rps is not None:
         _ = _resolve_rps(rps)
+    if impersonate is not None:
+        _ = _resolve_impersonate(impersonate)
     body = to_wire(SpecificDateSearch(legs=legs, options=_matrix_options(opts))).as_json()
     match fmt:
         case "json":
@@ -9789,6 +9793,11 @@ def _low_check_document(lc: _LowCheck | None) -> dict[str, Any] | None:
     }
 
 
+# How long after Google's half of the default search starts its last page GET may
+# still run: Matrix's answer is printed only once that half ends.
+_GF_HALF_LIMIT_S = 90.0
+
+
 def _run_enriched_path(  # noqa: PLR0912, PLR0915 — one weave's outcome arms, read in one place
     *,
     legs: tuple[Leg, ...],
@@ -9839,6 +9848,7 @@ def _run_enriched_path(  # noqa: PLR0912, PLR0915 — one weave's outcome arms, 
     # lines, so a packaging fault in either module fails the same way on every
     # run instead of only on the runs where Matrix happens to land.
     from ._enrich import merge_results  # noqa: PLC0415
+    from ._gflight_ids import page_get_limit  # noqa: PLC0415 — fli, ~95 ms
     from .pp.gflight_adapter import fli_results_to_search_result  # noqa: PLC0415
 
     unchecked = _return_checks_google_skips(legs) if separate_tickets != "off" else None
@@ -9888,7 +9898,7 @@ def _run_enriched_path(  # noqa: PLR0912, PLR0915 — one weave's outcome arms, 
 
     def _google_half(weave: anyio.CancelScope) -> None:
         # The scope closes the one Chrome after the last one-way, on this thread.
-        with _browser_scope(gf_mode):
+        with _browser_scope(gf_mode), page_get_limit(_GF_HALF_LIMIT_S):
             gf: list[Any]
             try:
                 gf = _gflight_search(
@@ -12033,12 +12043,19 @@ def _resolve_rps(flag: float | None) -> float:
 
 
 def _resolve_impersonate(flag: str | None) -> str:
-    if flag is not None:
-        return flag
+    """CLI flag wins; otherwise fall back to env / config / default. A name
+    curl_cffi cannot impersonate exits 2, naming the setting that gave it."""
     try:
-        return _config.http_impersonate()
+        value, source = (
+            (flag, "--impersonate") if flag is not None else _config.impersonate_setting()
+        )
     except _config.ConfigLoadError as e:
         _refuse_config(e)
+    try:
+        return _config.checked_impersonate(value, source)
+    except ValueError as e:
+        err.print(f"[red]Bad impersonate configuration: {_safe_text(e)}[/]", soft_wrap=True)
+        raise typer.Exit(2) from e
 
 
 def _resolve_no_cache(flag: bool, *, config: dict[str, Any] | None = None) -> bool:
@@ -13099,6 +13116,7 @@ def search(  # noqa: PLR0912, PLR0915 — one branch per flag that refuses or re
             slices=bool(slice_specs),
             output=output,
             rps=rps,
+            impersonate=impersonate,
         )
         return
 
@@ -13196,6 +13214,17 @@ def search(  # noqa: PLR0912, PLR0915 — one branch per flag that refuses or re
             else:
                 err.print("[dim]Using Matrix: every Google Flights cabin query failed.[/]")
             google_answered = hand_off.answered
+            try:
+                rps, impersonate = _resolve_rps(rps), _resolve_impersonate(impersonate)
+            except typer.Exit:
+                # Google's rows are set aside by now, and Matrix is never asked.
+                if google_answered:
+                    err.print(
+                        "[yellow]Google Flights had rows for "
+                        f"{_safe_text(', '.join(c.value for c in google_answered))}; "
+                        "--backend gflight shows them.[/]"
+                    )
+                raise
         _run_matrix_path_multi(
             legs=legs,
             opts=opts,
