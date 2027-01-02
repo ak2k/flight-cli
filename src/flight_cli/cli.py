@@ -9793,6 +9793,11 @@ def _low_check_document(lc: _LowCheck | None) -> dict[str, Any] | None:
     }
 
 
+# How long after Google's half of the default search starts its last page GET may
+# still run: Matrix's answer is printed only once that half ends.
+_GF_HALF_LIMIT_S = 90.0
+
+
 def _run_enriched_path(  # noqa: PLR0912, PLR0915 — one weave's outcome arms, read in one place
     *,
     legs: tuple[Leg, ...],
@@ -9843,6 +9848,7 @@ def _run_enriched_path(  # noqa: PLR0912, PLR0915 — one weave's outcome arms, 
     # lines, so a packaging fault in either module fails the same way on every
     # run instead of only on the runs where Matrix happens to land.
     from ._enrich import merge_results  # noqa: PLC0415
+    from ._gflight_ids import page_get_limit  # noqa: PLC0415 — fli, ~95 ms
     from .pp.gflight_adapter import fli_results_to_search_result  # noqa: PLC0415
 
     unchecked = _return_checks_google_skips(legs) if separate_tickets != "off" else None
@@ -9892,7 +9898,7 @@ def _run_enriched_path(  # noqa: PLR0912, PLR0915 — one weave's outcome arms, 
 
     def _google_half(weave: anyio.CancelScope) -> None:
         # The scope closes the one Chrome after the last one-way, on this thread.
-        with _browser_scope(gf_mode):
+        with _browser_scope(gf_mode), page_get_limit(_GF_HALF_LIMIT_S):
             gf: list[Any]
             try:
                 gf = _gflight_search(
