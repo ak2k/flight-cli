@@ -301,3 +301,11 @@ def test_the_readme_says_a_setting_run_cannot_resolve_stops_it() -> None:
         "A bad rps, or a `config.toml` that `run` needs and cannot load, "
         "stops it with exit 2 before any watch line."
     ) in readme
+
+
+def test_a_run_that_polls_no_watch_reads_no_setting(tmp_path: Path) -> None:
+    assert _watch_cmd("add", "JFK", "LAX").exit_code == 0
+    assert _watch_cmd("add", "JFK", "LHR", *_WINDOW, "--award").exit_code == 0
+    (tmp_path / "config.toml").write_text("[providers.pp\n")
+    ran = _watch_cmd("run")
+    assert (ran.exit_code, ran.stdout.count("skipped"), ran.stderr) == (0, 2, "")
