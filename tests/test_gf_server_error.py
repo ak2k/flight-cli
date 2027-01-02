@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import gzip
+import http.server
 import json
 import os
 import pathlib
@@ -23,9 +24,11 @@ import sys
 import threading
 import time
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, override
+from typing import TYPE_CHECKING, Any, cast, override
 
 import pytest
+from curl_cffi import Curl, CurlECode, CurlError, CurlOpt
+from curl_cffi.requests import Session
 from curl_cffi.requests import exceptions as curl_exc
 from fli.search.client import (  # pyright: ignore[reportMissingTypeStubs]
     DEFAULT_TIMEOUT as REQUEST_TIMEOUT,
@@ -58,7 +61,7 @@ from test_gf_rung_parity import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Generator
 
     from click.testing import Result
 
@@ -755,6 +758,82 @@ def test_a_request_timeout_curl_reads_as_no_limit_sends_no_page_get_under_the_li
     with gfid.page_get_limit(20.0), contextlib.suppress(GfTransportError):
         gfid._get_search_page(client, _URL)
     assert sent == []
+
+
+@pytest.fixture
+def slow_build(
+    gf_session: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> Generator[tuple[Any, list[int]]]:
+    """fli's client on a real curl_cffi session that takes 0.5 s to build each
+    request, and every timeout in milliseconds that session gives curl."""
+    clock = _Clock()
+    given_ms: list[int] = []
+    impersonate, setopt = Curl.impersonate, Curl.setopt
+
+    def slow(curl: Curl, *args: Any, **kwargs: Any) -> int:
+        clock.now += 0.5
+        return impersonate(curl, *args, **kwargs)
+
+    def recorded(curl: Curl, option: CurlOpt, value: Any) -> int:
+        if option == CurlOpt.TIMEOUT_MS:
+            given_ms.append(value)
+        return setopt(curl, option, value)
+
+    client = gf_session("")
+    monkeypatch.setattr(gfid, "time", clock)
+    monkeypatch.setattr(Curl, "impersonate", slow)
+    monkeypatch.setattr(Curl, "setopt", recorded)
+    with cast("Any", Session()) as session:
+        monkeypatch.setattr(client, "_session", lambda: session)
+        yield client, given_ms
+
+
+def test_a_page_get_built_past_the_limit_is_not_sent_and_leaves_nothing_for_the_next(
+    slow_build: tuple[Any, list[int]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _ = slow_build
+    agents: list[list[str]] = []
+
+    class _Page(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            agents.append(self.headers.get_all("User-Agent", []))
+            self.send_response(204)
+            self.end_headers()
+
+        @override
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    for name in ("http_proxy", "all_proxy", "HTTP_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Page) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_address[1]}/"
+        with gfid.page_get_limit(0.25), contextlib.suppress(GfTransportError):
+            gfid._get_search_page(client, url)
+        sent_late = len(agents)
+        gfid._get_search_page(client, url)
+        server.shutdown()
+    assert sent_late == 0
+    assert agents == [[gfid._SEARCH_PAGE_UA]]
+
+
+def test_curl_gets_the_time_left_once_the_page_get_is_built(
+    slow_build: tuple[Any, list[int]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, given_ms = slow_build
+    started_with: list[int] = []
+
+    def perform(_curl: Curl) -> None:
+        started_with.append(given_ms[-1])
+        raise CurlError("no byte received", CurlECode.OPERATION_TIMEDOUT)
+
+    monkeypatch.setattr(Curl, "perform", perform)
+    with gfid.page_get_limit(20.0), contextlib.suppress(GfTransportError):
+        gfid._get_search_page(client, "http://127.0.0.1:9/")
+    with contextlib.suppress(GfTransportError):
+        gfid._get_search_page(client, "http://127.0.0.1:9/")
+    assert started_with == [19_500, int(REQUEST_TIMEOUT * 1000)]
 
 
 def test_the_limit_tests_hold_whatever_fli_timeout_the_run_inherits(tmp_path: pathlib.Path) -> None:

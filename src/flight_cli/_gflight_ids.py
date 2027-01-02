@@ -523,6 +523,36 @@ def _page_get_timeout() -> float:
 
 
 @contextlib.contextmanager
+def _page_get_timed_from_its_start(session: Any) -> Generator[None]:
+    """Under `page_get_limit`, read the time left again as curl starts the
+    transfer: curl counts a timeout from there, and curl_cffi builds the request
+    after it is given one."""
+    curl = getattr(session, "curl", None)
+    if curl is None or _page_deadline.get() is None:
+        yield
+        return
+    from curl_cffi import CurlOpt  # noqa: PLC0415 — ~100 ms, paid by the first GET
+
+    perform = curl.perform
+
+    def perform_in_time() -> None:
+        try:
+            timeout = _page_get_timeout()
+        except GfTransportError:
+            # Only `perform` frees the headers, and the next GET would send them too.
+            curl.clean_handles_and_buffers()
+            raise
+        curl.setopt(CurlOpt.TIMEOUT_MS, int(timeout * 1000))
+        perform()
+
+    curl.perform = perform_in_time
+    try:
+        yield
+    finally:
+        del curl.perform
+
+
+@contextlib.contextmanager
 def search_escalation() -> Generator[None]:
     """Make every GF call inside this block one search: on `auto` the first
     throttle a ladder cannot clear moves all of them to Chrome, said once, and
@@ -1977,19 +2007,20 @@ def _get_search_page(client: Any, url: str) -> Any:
         # Before the time left is read: a thread's first lookup builds its session.
         session = client._session()  # pyright: ignore[reportAny]  # fli/curl_cffi untyped
         timeout = _page_get_timeout()
-        return session.get(  # pyright: ignore[reportAny]  # fli/curl_cffi untyped
-            url,
-            impersonate="chrome",
-            # Per request, never on the session: every other request fli makes
-            # on this thread's session is left as fli built it.
-            headers={"User-Agent": _SEARCH_PAGE_UA},
-            allow_redirects=True,
-            # fli's own value, imported rather than copied: it is the one that
-            # reads and validates `FLI_TIMEOUT`, and a duplicate here silently
-            # ignores whatever the user set. A search page is multi-megabyte.
-            # `page_get_limit` can only shorten it.
-            timeout=timeout,
-        )
+        with _page_get_timed_from_its_start(session):
+            return session.get(  # pyright: ignore[reportAny]  # fli/curl_cffi untyped
+                url,
+                impersonate="chrome",
+                # Per request, never on the session: every other request fli makes
+                # on this thread's session is left as fli built it.
+                headers={"User-Agent": _SEARCH_PAGE_UA},
+                allow_redirects=True,
+                # fli's own value, imported rather than copied: it is the one that
+                # reads and validates `FLI_TIMEOUT`, and a duplicate here silently
+                # ignores whatever the user set. A search page is multi-megabyte.
+                # `page_get_limit` can only shorten it.
+                timeout=timeout,
+            )
     except Exception as e:
         if _is_transport_failure(e):
             raise _RetryableTransportError(str(e)) from e
