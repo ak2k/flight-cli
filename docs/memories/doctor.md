@@ -10,7 +10,7 @@ shape change or flakiness?" for a scheduled canary. Code: `src/flight_cli/_docto
 | id | kind | passes when |
 |---|---|---|
 | `config` | local | `config.toml` is absent, or parses, and the rps a search resolves (`FLIGHT_RPS`, then `[http].rps`) is a number of at least 5.6e-309 |
-| `matrix-key` | local | always, reporting the key a search would send: `FLIGHT_API_KEY`, the cache (with its age of 30 days), or none. Fails (`config`) when `FLIGHT_API_KEY` is not shaped like a Matrix key, or the cached key cannot be read |
+| `matrix-key` | local | always, reporting the key a search would send: `FLIGHT_API_KEY`, the cache (with its age of 30 days), or none. Fails (`config`) when `FLIGHT_API_KEY` is not shaped like a Matrix key, or the cached key cannot be read (bytes that are not UTF-8 included) |
 | `cache` | local | the response cache opens and closes as `HttpTransport` opens it |
 | `google-cookies` | local | the NID jar is absent, or parses (age of 14 days, NID count) |
 | `matrix-spa-key` | live | Matrix's homepage and SPA bundle both answer 2xx and the bundle carries the key tagged `matrix`; says whether it is the key in use |
@@ -41,7 +41,7 @@ fails.
 | `rejected` | no | any other `MatrixApiError`; `GfResultsWithheldError`, Google's page served without results |
 | `consent` | no | `GfConsentError` |
 | `auth` | no | Matrix refusing the key twice, `PPAuthError` (a Supabase 429 or 5xx on the token refresh is `throttled` or `upstream`; a refresh answered 200 without an access token is `auth`), HTTP 401/403 from a provider |
-| `config` | no | a local setting: unparseable config, an rps that is not a number of at least 5.6e-309 (a boolean included), malformed `FLIGHT_API_KEY`, an unopenable cache, an unreadable jar, a stored PointsPath or seats.aero credential file that cannot be read, a seats.aero key that no HTTP header can carry, `FLIGHT_CLI_GF_BROWSER_BIN` naming no executable file |
+| `config` | no | a local setting: unparseable config, an rps that is not a number of at least 5.6e-309 (a boolean included), malformed `FLIGHT_API_KEY`, an unopenable cache, an unreadable jar (bytes that are not UTF-8 included), a stored PointsPath or seats.aero credential file that cannot be read, a seats.aero key that no HTTP header can carry, `FLIGHT_CLI_GF_BROWSER_BIN` naming no executable file |
 | `browser` | no | `GfBrowserUnavailableError` (reason and remedy) |
 | `error` | no | anything else, as `Type: message` |
 

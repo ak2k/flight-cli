@@ -175,9 +175,9 @@ credential; `--format json` gives the same checks as a document.
 | Check | What it checks |
 |---|---|
 | `config` | `config.toml` parses, if there is one, and the rps setting is a number of at least 5.6e-309 |
-| `matrix-key` | which Matrix key a search would send (`FLIGHT_API_KEY`, the cache and its age, or none), without fetching one |
+| `matrix-key` | which Matrix key a search would send (`FLIGHT_API_KEY`, the cache and its age, or none), without fetching one. A key cache that cannot be read, bytes that are not UTF-8 included, fails it and names the file |
 | `cache` | the response cache opens |
-| `google-cookies` | the saved Google session cookie: its age and NID count |
+| `google-cookies` | the saved Google session cookie: its age and NID count. A jar that cannot be read, bytes that are not UTF-8 included, fails it and names the file |
 | `matrix-spa-key` | the key Matrix's page serves, and whether it is the one in use; nothing is cached |
 | `matrix-search` | one live Matrix search, JFK-LAX 30 days out; passes only on a priced solution |
 | `google-http`, `google-browser` | the same search on Google Flights' page over http and in Chrome; passes only on a priced row. Chrome is skipped when patchright or Chrome is missing |
