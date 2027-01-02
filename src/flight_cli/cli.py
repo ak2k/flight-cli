@@ -12024,15 +12024,11 @@ def _resolve_rps(flag: float | None) -> float:
 
 def _resolve_impersonate(flag: str | None) -> str:
     """CLI flag wins; otherwise fall back to env / config / default. A name
-    curl_cffi cannot impersonate exits 2, naming the setting that gave it. A
-    config.toml read for the name that does not load exits 2, saying why."""
+    curl_cffi cannot impersonate exits 2, naming the setting that gave it."""
+    value, source = (flag, "--impersonate") if flag is not None else _config.impersonate_setting()
     try:
-        value, source = (
-            (flag, "--impersonate") if flag is not None else _config.impersonate_setting()
-        )
         return _config.checked_impersonate(value, source)
-    # What `_load_config` catches, for the same file.
-    except (OSError, ValueError, RecursionError) as e:
+    except ValueError as e:
         err.print(f"[red]Bad impersonate configuration: {_safe_text(e)}[/]", soft_wrap=True)
         raise typer.Exit(2) from e
 
