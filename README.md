@@ -281,6 +281,8 @@ uv run --with patchright flight auth pp login
 flight auth pp whoami     # confirm
 ```
 
+`whoami` reads `sub` and `role` from the access token. When the token's payload holds no JSON object, both print `?` and the rest of the login still prints.
+
 If you'd rather make patchright a permanent venv resident (skip `--with` every time), there's an optional install extra: `uv pip install -e '.[browser-login]'`. Most users don't need this.
 
 **2. `--from-chrome` (cookie import).** Reads Supabase cookies from your local Chrome profile via `rookiepy`. Quicker than headed login since you don't sign in again — but the CLI then *shares* Chrome's refresh-token chain. Supabase rotates refresh tokens single-use, so a refresh on one side will eventually invalidate the other. Use this when you don't mind re-importing periodically.

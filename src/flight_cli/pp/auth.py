@@ -100,13 +100,19 @@ class Tokens:
 
     def jwt_claims(self) -> _JsonDict:
         """Decode the access_token JWT payload. No signature verification —
-        we only use this to display issuer/email/expiry, never for trust."""
+        we only use this to display issuer/email/expiry, never for trust.
+        A payload that holds no JSON object reads as no claims."""
         parts = self.access_token.split(".")
         if len(parts) != _JWT_PARTS:
             return {}
         payload = parts[1]
         payload += "=" * (-len(payload) % 4)
-        return cast("_JsonDict", json.loads(base64.urlsafe_b64decode(payload)))
+        try:
+            claims = json.loads(base64.urlsafe_b64decode(payload))
+        except (ValueError, RecursionError):
+            # ValueError: non-ASCII text, bad base64, bad UTF-8, bad JSON.
+            return {}
+        return cast("_JsonDict", claims) if isinstance(claims, dict) else {}
 
 
 def _anon_key() -> str:
