@@ -336,7 +336,7 @@ class _Doctor:
             cached = path.read_text().strip()
         except FileNotFoundError:
             return "pass", f"none cached at {path}; the next search reads it from Matrix's page"
-        except OSError as e:
+        except (OSError, UnicodeDecodeError) as e:
             # A search bootstraps past this file, so only this check reports that it is unreadable.
             raise _CheckFailedError("config", f"{path} could not be read: {e}") from e
         self.secrets.add(cached)
@@ -377,7 +377,7 @@ class _Doctor:
             text = path.read_text()
         except FileNotFoundError:
             return "pass", f"none saved at {path}; the first Google search warms a session"
-        except OSError as e:
+        except (OSError, UnicodeDecodeError) as e:
             raise _CheckFailedError("config", f"{path} could not be read: {e}") from e
         try:
             payload = json.loads(text)
